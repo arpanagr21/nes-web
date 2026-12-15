@@ -229,6 +229,11 @@ class EmulatorApp {
       if (this.inspectorOpen) this.updateInspector();
     });
 
+    $('btn-close-inspector')?.addEventListener('click', () => {
+      this.inspectorOpen = false;
+      $('inspector-panel').classList.add('hidden');
+    });
+
     $('btn-step-inst').addEventListener('click', () => {
       if (!this.running) return;
       this.paused = true;

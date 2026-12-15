@@ -58,37 +58,39 @@
           <div class="tv-bezel pixel-box" id="drop-zone">
             <div class="brick-trim-top" aria-hidden="true"></div>
 
-            <div class="screen-wrap" id="screen-wrap">
-              <canvas id="nes-screen" width="256" height="240"></canvas>
-              <div class="crt-scanlines" id="crt-scanlines"></div>
+            <div class="screen-stage">
+              <div class="screen-wrap" id="screen-wrap">
+                <canvas id="nes-screen" width="256" height="240"></canvas>
+                <div class="crt-scanlines" id="crt-scanlines"></div>
 
-              <!-- 8-Bit NES Title Screen Boot Overlay -->
-              <div class="boot-overlay" id="boot-overlay">
-                <div class="boot-card pixel-box-inner">
-                  <div class="boot-marquee">★ 1985-STYLE CONSOLE ★</div>
-                  <h2 class="title-logo">
-                    <span class="red">MOJ</span> <span class="gold">MAZE</span>
-                  </h2>
-                  <p class="blink-prompt">▶ PRESS PLAY OR DROP A .NES ROM ◀</p>
-                  <p class="boot-desc">Supports NROM, MMC1, UxROM &amp; CNROM • 100% Browser Powered</p>
-                  <div class="boot-buttons">
-                    <button class="btn btn-primary btn-lg" id="btn-play-demo">
-                      ▶ PLAY BUILT-IN MAZE
-                    </button>
-                    <label class="btn btn-secondary btn-lg file-btn">
-                      ⏏ LOAD .NES FILE
-                      <input type="file" id="rom-file-input" accept=".nes" hidden />
+                <!-- 8-Bit NES Title Screen Boot Overlay -->
+                <div class="boot-overlay" id="boot-overlay">
+                  <div class="boot-card pixel-box-inner">
+                    <div class="boot-marquee">★ 1985-STYLE CONSOLE ★</div>
+                    <h2 class="title-logo">
+                      <span class="red">MOJ</span> <span class="gold">MAZE</span>
+                    </h2>
+                    <p class="blink-prompt">▶ PRESS PLAY OR DROP A .NES ROM ◀</p>
+                    <p class="boot-desc">Supports NROM, MMC1, UxROM &amp; CNROM • 100% Browser Powered</p>
+                    <div class="boot-buttons">
+                      <button class="btn btn-primary btn-lg" id="btn-play-demo">
+                        ▶ PLAY BUILT-IN MAZE
+                      </button>
+                      <label class="btn btn-secondary btn-lg file-btn">
+                        ⏏ LOAD .NES FILE
+                        <input type="file" id="rom-file-input" accept=".nes" hidden />
+                      </label>
+                    </div>
+                    <label class="vault-opt">
+                      <input type="checkbox" id="chk-save-rom" checked />
+                      <span>SAVE UPLOADED ROM IN SMOL VAULT</span>
                     </label>
                   </div>
-                  <label class="vault-opt">
-                    <input type="checkbox" id="chk-save-rom" checked />
-                    <span>SAVE UPLOADED ROM IN SMOL VAULT</span>
-                  </label>
                 </div>
-              </div>
 
-              <!-- 8-Bit Toast Banner -->
-              <div class="toast" id="toast"></div>
+                <!-- 8-Bit Toast Banner -->
+                <div class="toast" id="toast"></div>
+              </div>
             </div>
 
             <div class="transport-bar">
@@ -238,6 +240,7 @@
           <div class="inspector-actions">
             <button class="btn btn-sm btn-secondary" id="btn-step-inst" disabled>STEP 1 OP</button>
             <button class="btn btn-sm btn-secondary" id="btn-step-frame" disabled>STEP 1 FRAME</button>
+            <button class="btn btn-sm btn-danger" id="btn-close-inspector">X CLOSE</button>
           </div>
         </div>
 
