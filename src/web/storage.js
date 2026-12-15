@@ -26,7 +26,11 @@ function openDb() {
         db.createObjectStore('cheats', { keyPath: 'crc32' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }

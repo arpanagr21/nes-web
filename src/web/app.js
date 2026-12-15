@@ -153,6 +153,7 @@ class EmulatorApp {
     this.renderSaveSlots([]);
     this.renderCheats();
     this.renderRamScan();
+  }
 
   autoShowTouchPad() {
     const isTouch = window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
