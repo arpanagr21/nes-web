@@ -63,6 +63,7 @@ func (c *Client) enqueue(msg []byte) bool {
 	case c.send <- msg:
 		return true
 	default:
+		slog.Warn("ws send queue full, closing", "room", c.room.Code, "slot", c.slot, "queueLen", len(c.send))
 		c.close()
 		return false
 	}
@@ -285,7 +286,10 @@ func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey, hostTok
 	}
 	room.mu.Unlock()
 
+	slog.Info("ws client joined", "room", room.Code, "slot", assigned, "pk", playerKey, "isHost", isHost, "replacedOld", staleOld != nil)
+
 	if staleOld != nil {
+		slog.Info("ws closing superseded connection", "room", room.Code, "slot", assigned, "pk", playerKey)
 		staleOld.close()
 	}
 	if authClient != nil {
@@ -330,10 +334,12 @@ func (c *Client) writePump() {
 				return
 			}
 			if err := c.ws.WriteBinary(msg); err != nil {
+				slog.Warn("ws writeBinary error", "room", c.room.Code, "slot", c.slot, "bytes", len(msg), "err", err)
 				return
 			}
 		case <-ticker.C:
 			if err := c.ws.WritePing(); err != nil {
+				slog.Warn("ws writePing error", "room", c.room.Code, "slot", c.slot, "err", err)
 				return
 			}
 		}

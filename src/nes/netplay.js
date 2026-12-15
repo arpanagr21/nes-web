@@ -92,10 +92,19 @@ export class NetplayClient {
     }
   }
 
+  detachSocket(ws) {
+    if (!ws) return;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try { ws.close(1000, 'replaced'); } catch {}
+  }
+
   connect({ wsUrl }) {
     this.clearTimers();
     if (this.ws) {
-      try { this.ws.close(1000, 'reconnect'); } catch {}
+      this.detachSocket(this.ws);
       this.ws = null;
     }
     this.manualDisconnect = false;
@@ -105,6 +114,10 @@ export class NetplayClient {
   }
 
   openSocket(isInitial) {
+    if (this.ws) {
+      this.detachSocket(this.ws);
+      this.ws = null;
+    }
     if (isInitial) {
       this.resetSyncState(0);
       this.reconnectAttempts = 0;
@@ -114,6 +127,7 @@ export class NetplayClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.connected = true;
       this.reconnectAttempts = 0;
       this.onStatus('connected');
@@ -122,17 +136,21 @@ export class NetplayClient {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       if (!(ev.data instanceof ArrayBuffer)) return;
       this.handlePacket(new Uint8Array(ev.data));
     };
 
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       if (!this.manualDisconnect && this.reconnectAttempts === 0) {
         this.onError('Connection hiccup — auto-reconnecting...');
       }
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.connected = false;
       if (this.pingTimer) {
         clearInterval(this.pingTimer);
@@ -156,13 +174,8 @@ export class NetplayClient {
     this.wsUrl = '';
     this.clearTimers();
     if (this.ws) {
-      const ws = this.ws;
+      this.detachSocket(this.ws);
       this.ws = null;
-      try {
-        ws.close(1000, 'bye');
-      } catch {
-        // ignore
-      }
     }
     this.connected = false;
     this.onStatus('disconnected');

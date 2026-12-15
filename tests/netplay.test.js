@@ -64,3 +64,22 @@ test('NetplayClient 2P/4P rollback converges to bit-identical state after late p
   assert.ok(host.rollbackCount >= 1, `Expected host rollbackCount >= 1, got ${host.rollbackCount}`);
   assert.equal(nesHost.stateHash(), nesGuest.stateHash(), 'Host and Guest must match bit-for-bit after rollback');
 });
+
+test('NetplayClient detachSocket prevents stale onclose reconnect loops', () => {
+  const nes = new NES();
+  const client = new NetplayClient(nes);
+  let oncloseFired = false;
+  const fakeOldWs = {
+    onopen: () => {},
+    onmessage: () => {},
+    onerror: () => {},
+    onclose: () => { oncloseFired = true; },
+    close: () => {
+      if (fakeOldWs.onclose) fakeOldWs.onclose();
+    },
+  };
+  client.ws = fakeOldWs;
+  client.detachSocket(fakeOldWs);
+  assert.equal(oncloseFired, false);
+  assert.equal(fakeOldWs.onclose, null);
+});

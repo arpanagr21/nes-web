@@ -536,6 +536,7 @@ class EmulatorApp {
   }
 
   async hostRoom() {
+    this.pendingInvite = null;
     if (!this.running || !this.currentCrc) {
       await this.launchDemoRom();
     }
@@ -594,6 +595,7 @@ class EmulatorApp {
       this.showToast('Invalid invite (need URL or ROOM:TOKEN)');
       return;
     }
+    this.pendingInvite = null;
     if (!this.running || !this.currentCrc) {
       await this.launchDemoRom();
     }
