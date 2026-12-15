@@ -3,263 +3,291 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MOJ MASTI NES — Browser NES Emulator</title>
+  <title>NES-WEB // 8-Bit Arcade Console</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-badge">NES</div>
-        <div>
-          <h1>MOJ MASTI <span class="accent">NES</span></h1>
-          <p class="subtitle">6502 + 2C02 PPU + 2A03 APU • Built from Scratch</p>
-        </div>
-      </div>
-
-      <div class="rom-pill" id="rom-pill">
-        <span class="dot idle" id="status-dot"></span>
-        <span id="rom-title">No Cartridge Inserted</span>
-        <span class="meta" id="rom-meta"></span>
-      </div>
-
-      <div class="topbar-actions">
-        <div class="storage-pill" title="Native IndexedDB Smol Storage Vault">
-          <div class="storage-pill-top">
-            <span>Smol Vault</span>
-            <span id="storage-text">0 B / 8.0 MB</span>
-          </div>
-          <div class="storage-bar">
-            <div class="storage-fill" id="storage-fill" style="width: 0%"></div>
+  <div class="brick-world">
+    <div class="app-shell">
+      <!-- Top 8-Bit Game HUD -->
+      <header class="topbar pixel-box">
+        <div class="brand">
+          <div class="pixel-brick-icon" aria-hidden="true">?</div>
+          <div>
+            <h1>NES<span class="gold">-WEB</span></h1>
+            <p class="subtitle">8-BIT ARCADE CONSOLE • 6502 + PPU + APU</p>
           </div>
         </div>
 
-        <button class="btn btn-ghost" id="btn-inspector" title="Toggle CPU & PPU Live Inspector">
-          Under the Hood
-        </button>
-      </div>
-    </header>
+        <div class="hud-scoreboard">
+          <div class="hud-stat rom-pill" id="rom-pill">
+            <span class="hud-label">CART</span>
+            <div class="hud-val-row">
+              <span class="dot idle" id="status-dot"></span>
+              <span id="rom-title">NO CART</span>
+            </div>
+            <span class="meta" id="rom-meta">INSERT .NES</span>
+          </div>
 
-    <main class="workspace">
-      <!-- Left/Center: Console TV & Controls -->
-      <section class="console-stage">
-        <div class="tv-bezel" id="drop-zone">
-          <div class="screen-wrap" id="screen-wrap">
-            <canvas id="nes-screen" width="256" height="240"></canvas>
-            <div class="crt-scanlines" id="crt-scanlines"></div>
+          <div class="hud-stat">
+            <span class="hud-label">CLOCK</span>
+            <span class="hud-val gold" id="hud-fps">60 HZ</span>
+          </div>
 
-            <!-- Boot Overlay -->
-            <div class="boot-overlay" id="boot-overlay">
-              <div class="boot-card">
-                <div class="boot-tag">INSERT CARTRIDGE</div>
-                <h2>Ready for <span class="accent">Moj Masti</span></h2>
-                <p>Drop any <code>.nes</code> ROM (NROM, MMC1, UxROM, CNROM) or launch the built-in 6502 homebrew maze game.</p>
-                <div class="boot-buttons">
-                  <button class="btn btn-primary btn-lg" id="btn-play-demo">
-                    Play MOJ MAZE (Built-in)
-                  </button>
-                  <label class="btn btn-secondary btn-lg file-btn">
-                    Upload .nes ROM
-                    <input type="file" id="rom-file-input" accept=".nes" hidden />
+          <div class="hud-stat storage-pill" title="Native IndexedDB Smol Storage Vault">
+            <div class="storage-pill-top">
+              <span class="hud-label">SMOL VAULT</span>
+              <span id="storage-text">0 B / 8.0 MB</span>
+            </div>
+            <div class="storage-bar">
+              <div class="storage-fill" id="storage-fill" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="btn btn-gold" id="btn-inspector" title="Toggle CPU & PPU Live Inspector">
+            [?] HOW IT WORKS
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- Left/Center: Pixel Brick Arcade TV & Controls -->
+        <section class="console-stage">
+          <div class="tv-bezel pixel-box" id="drop-zone">
+            <div class="brick-trim-top" aria-hidden="true"></div>
+
+            <div class="screen-wrap" id="screen-wrap">
+              <canvas id="nes-screen" width="256" height="240"></canvas>
+              <div class="crt-scanlines" id="crt-scanlines"></div>
+
+              <!-- 8-Bit NES Title Screen Boot Overlay -->
+              <div class="boot-overlay" id="boot-overlay">
+                <div class="boot-card pixel-box-inner">
+                  <div class="boot-marquee">★ 1985-STYLE CONSOLE ★</div>
+                  <h2 class="title-logo">
+                    <span class="red">MOJ</span> <span class="gold">MAZE</span>
+                  </h2>
+                  <p class="blink-prompt">▶ PRESS PLAY OR DROP A .NES ROM ◀</p>
+                  <p class="boot-desc">Supports NROM, MMC1, UxROM &amp; CNROM • 100% Browser Powered</p>
+                  <div class="boot-buttons">
+                    <button class="btn btn-primary btn-lg" id="btn-play-demo">
+                      ▶ PLAY BUILT-IN MAZE
+                    </button>
+                    <label class="btn btn-secondary btn-lg file-btn">
+                      ⏏ LOAD .NES FILE
+                      <input type="file" id="rom-file-input" accept=".nes" hidden />
+                    </label>
+                  </div>
+                  <label class="vault-opt">
+                    <input type="checkbox" id="chk-save-rom" checked />
+                    <span>SAVE UPLOADED ROM IN SMOL VAULT</span>
                   </label>
                 </div>
-                <label class="vault-opt">
-                  <input type="checkbox" id="chk-save-rom" checked />
-                  <span>Save uploaded ROMs in my Smol Vault (IndexedDB)</span>
+              </div>
+
+              <!-- 8-Bit Toast Banner -->
+              <div class="toast" id="toast"></div>
+            </div>
+
+            <div class="transport-bar">
+              <div class="transport-group">
+                <button class="btn btn-control" id="btn-pause" disabled>PAUSE</button>
+                <button class="btn btn-control" id="btn-reset" disabled>RESET</button>
+                <button class="btn btn-control" id="btn-turbo" disabled title="Toggle 2x Speed">1X</button>
+              </div>
+
+              <div class="transport-group">
+                <button class="btn btn-gold" id="btn-qsave" disabled title="Quick Save to Slot 1 (F5)">SAVE [F5]</button>
+                <button class="btn btn-control" id="btn-qload" disabled title="Quick Load Slot 1 (F8)">LOAD [F8]</button>
+              </div>
+
+              <div class="transport-group audio-group">
+                <button class="btn btn-control" id="btn-mute">SFX ON</button>
+                <input type="range" id="volume-slider" min="0" max="100" value="70" title="Volume" />
+                <button class="btn btn-control" id="btn-pad-toggle" title="Toggle On-Screen Gamepad">PAD</button>
+                <button class="btn btn-control" id="btn-fullscreen" title="Fullscreen">FULL</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Classic NES Faceplate Virtual Controller -->
+          <div class="virtual-pad pixel-box hidden" id="virtual-pad">
+            <div class="dpad">
+              <button class="pad-btn up" data-btn="UP">▲</button>
+              <button class="pad-btn left" data-btn="LEFT">◀</button>
+              <div class="dpad-center">●</div>
+              <button class="pad-btn right" data-btn="RIGHT">▶</button>
+              <button class="pad-btn down" data-btn="DOWN">▼</button>
+            </div>
+            <div class="mid-panel">
+              <div class="mid-stripe"></div>
+              <div class="mid-btns">
+                <button class="pill-btn" data-btn="SELECT">SELECT</button>
+                <button class="pill-btn" data-btn="START">START</button>
+              </div>
+              <div class="mid-stripe"></div>
+            </div>
+            <div class="ab-btns">
+              <div class="ab-slot">
+                <button class="round-btn" data-btn="B">B</button>
+                <span>B</span>
+              </div>
+              <div class="ab-slot">
+                <button class="round-btn" data-btn="A">A</button>
+                <span>A</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Dock: Pixel Brick Cartridge Menu -->
+        <aside class="side-dock pixel-box">
+          <div class="tabs">
+            <button class="tab active" data-tab="saves">SAVES</button>
+            <button class="tab" data-tab="library">ROMS</button>
+            <button class="tab" data-tab="controls">CONFIG</button>
+          </div>
+
+          <!-- Tab: Save Vault -->
+          <div class="tab-panel active" id="tab-saves">
+            <div class="panel-header">
+              <div>
+                <h3>MEMORY SLOTS</h3>
+                <p class="muted">BROWSER INDEXEDDB SNAPSHOTS</p>
+              </div>
+            </div>
+            <div class="slots-grid" id="slots-grid"></div>
+
+            <div class="sram-box">
+              <div class="sram-head">
+                <div>
+                  <h4>BATTERY SRAM (.SAV)</h4>
+                  <p class="muted" id="sram-status">AUTO-SAVES CARTRIDGE RAM.</p>
+                </div>
+              </div>
+              <div class="sram-actions">
+                <button class="btn btn-sm btn-secondary" id="btn-export-sram" disabled>EXPORT .SAV</button>
+                <label class="btn btn-sm btn-control file-btn">
+                  IMPORT .SAV
+                  <input type="file" id="sram-import-input" accept=".sav" hidden />
                 </label>
               </div>
             </div>
-
-            <!-- Toast Notification -->
-            <div class="toast" id="toast"></div>
           </div>
 
-          <div class="transport-bar">
-            <div class="transport-group">
-              <button class="btn btn-control" id="btn-pause" disabled>Pause</button>
-              <button class="btn btn-control" id="btn-reset" disabled>Reset</button>
-              <button class="btn btn-control" id="btn-turbo" disabled title="Toggle 2x Speed">1x</button>
+          <!-- Tab: ROM Vault -->
+          <div class="tab-panel" id="tab-library">
+            <div class="panel-header">
+              <div>
+                <h3>CARTRIDGE RACK</h3>
+                <p class="muted">8 MB SMOL VAULT • DEMO = 0 B</p>
+              </div>
+              <label class="btn btn-sm btn-primary file-btn">
+                + ADD .NES
+                <input type="file" id="library-file-input" accept=".nes" hidden />
+              </label>
             </div>
 
-            <div class="transport-group">
-              <button class="btn btn-accent" id="btn-qsave" disabled title="Quick Save to Slot 1 (F5)">Quick Save</button>
-              <button class="btn btn-control" id="btn-qload" disabled title="Quick Load Slot 1 (F8)">Quick Load</button>
+            <div class="vault-breakdown" id="vault-breakdown"></div>
+            <div class="rom-list" id="rom-list"></div>
+
+            <div class="vault-footer">
+              <button class="btn btn-sm btn-danger" id="btn-clear-vault">WIPE VAULT</button>
+            </div>
+          </div>
+
+          <!-- Tab: Controls & Video -->
+          <div class="tab-panel" id="tab-controls">
+            <h3>PLAYER 1 KEYS</h3>
+            <div class="keymap-list">
+              <div class="keymap-row"><span>D-PAD</span><kbd>ARROWS / WASD</kbd></div>
+              <div class="keymap-row"><span>A (DASH)</span><kbd>Z / J</kbd></div>
+              <div class="keymap-row"><span>B BUTTON</span><kbd>X / K</kbd></div>
+              <div class="keymap-row"><span>START</span><kbd>ENTER</kbd></div>
+              <div class="keymap-row"><span>SELECT</span><kbd>SHIFT</kbd></div>
+              <div class="keymap-row"><span>QUICK SAVE/LOAD</span><kbd>F5 / F8</kbd></div>
+              <div class="keymap-row"><span>PAUSE</span><kbd>SPACE</kbd></div>
             </div>
 
-            <div class="transport-group audio-group">
-              <button class="btn btn-control" id="btn-mute">Sound On</button>
-              <input type="range" id="volume-slider" min="0" max="100" value="70" title="Volume" />
-              <button class="btn btn-control" id="btn-pad-toggle" title="Toggle On-Screen Gamepad">Pad</button>
-              <button class="btn btn-control" id="btn-fullscreen" title="Fullscreen">Full</button>
+            <div class="gamepad-status" id="gamepad-status">
+              GAMEPAD: PLUG IN USB / BLUETOOTH PAD &amp; PRESS A BUTTON.
             </div>
+
+            <h3 style="margin-top: 16px;">CRT DISPLAY</h3>
+            <label class="toggle-row">
+              <input type="checkbox" id="chk-crt" checked />
+              <span>CRT SCANLINE FILTER</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="chk-smooth" />
+              <span>BILINEAR SMOOTH (OFF = PIXELS)</span>
+            </label>
+          </div>
+        </aside>
+      </main>
+
+      <!-- Collapsible "Under the Hood" Pixel Debugger -->
+      <section class="inspector pixel-box hidden" id="inspector-panel">
+        <div class="inspector-header">
+          <div>
+            <h3>HARDWARE LAB: 6502 CPU &amp; 2C02 PPU</h3>
+            <p class="muted">WATCH INSTRUCTIONS, SCANLINES, CHR TILE SHEETS &amp; PALETTES LIVE.</p>
+          </div>
+          <div class="inspector-actions">
+            <button class="btn btn-sm btn-secondary" id="btn-step-inst" disabled>STEP 1 OP</button>
+            <button class="btn btn-sm btn-secondary" id="btn-step-frame" disabled>STEP 1 FRAME</button>
           </div>
         </div>
 
-        <!-- On-Screen Touch / Click Gamepad -->
-        <div class="virtual-pad hidden" id="virtual-pad">
-          <div class="dpad">
-            <button class="pad-btn up" data-btn="UP">▲</button>
-            <button class="pad-btn left" data-btn="LEFT">◀</button>
-            <div class="dpad-center"></div>
-            <button class="pad-btn right" data-btn="RIGHT">▶</button>
-            <button class="pad-btn down" data-btn="DOWN">▼</button>
+        <div class="inspector-grid">
+          <div class="insp-card">
+            <h4>6502 CPU REGISTERS</h4>
+            <div class="cpu-regs" id="cpu-regs">
+              <div><span>PC</span><strong id="reg-pc">$0000</strong></div>
+              <div><span>A</span><strong id="reg-a">$00</strong></div>
+              <div><span>X</span><strong id="reg-x">$00</strong></div>
+              <div><span>Y</span><strong id="reg-y">$00</strong></div>
+              <div><span>SP</span><strong id="reg-sp">$FD</strong></div>
+              <div><span>CYC</span><strong id="reg-cyc">0</strong></div>
+            </div>
+            <div class="cpu-flags" id="cpu-flags"></div>
+            <div class="ppu-beam">
+              SCANLINE: <strong id="ppu-sl">0</strong> • DOT: <strong id="ppu-dot">0</strong> • FRAME: <strong id="ppu-frm">0</strong>
+            </div>
           </div>
-          <div class="mid-btns">
-            <button class="pill-btn" data-btn="SELECT">SELECT</button>
-            <button class="pill-btn" data-btn="START">START</button>
+
+          <div class="insp-card">
+            <h4>PPU CHR PATTERN TABLES</h4>
+            <div class="chr-canvases">
+              <div>
+                <canvas id="chr-table-0" width="128" height="128"></canvas>
+                <span class="muted">TABLE $0000</span>
+              </div>
+              <div>
+                <canvas id="chr-table-1" width="128" height="128"></canvas>
+                <span class="muted">TABLE $1000</span>
+              </div>
+            </div>
           </div>
-          <div class="ab-btns">
-            <button class="round-btn" data-btn="B">B</button>
-            <button class="round-btn" data-btn="A">A</button>
+
+          <div class="insp-card">
+            <h4>PPU PALETTES ($3F00–$3F1F)</h4>
+            <div class="palette-swatches" id="palette-swatches"></div>
+            <div class="pipeline-notes">
+              <p><strong>HOW NES RENDERING WORKS:</strong></p>
+              <ol>
+                <li><strong>CPU (1.79 MHz):</strong> Runs game code, reads pad <code>$4016</code>, fills sprite RAM <code>$0200</code>.</li>
+                <li><strong>VBLANK NMI (60 Hz):</strong> After scanline 240, PPU fires NMI; OAM DMA (<code>$4014</code>) copies 64 sprites.</li>
+                <li><strong>PPU BEAM (0–239):</strong> Draws 256×240 using Nametable tiles + 2-bit CHR planes + Palettes.</li>
+                <li><strong>APU MIXER:</strong> Combines Pulse 1/2, Triangle, Noise &amp; DMC into 44.1 kHz Web Audio.</li>
+              </ol>
+            </div>
           </div>
         </div>
       </section>
-
-      <!-- Right Dock: Save Vault / ROM Library / Settings -->
-      <aside class="side-dock">
-        <div class="tabs">
-          <button class="tab active" data-tab="saves">Save Vault</button>
-          <button class="tab" data-tab="library">ROM Vault</button>
-          <button class="tab" data-tab="controls">Controls</button>
-        </div>
-
-        <!-- Tab: Save Vault -->
-        <div class="tab-panel active" id="tab-saves">
-          <div class="panel-header">
-            <div>
-              <h3>Save States</h3>
-              <p class="muted">Snapshots stored natively in IndexedDB with screenshots.</p>
-            </div>
-          </div>
-          <div class="slots-grid" id="slots-grid"></div>
-
-          <div class="sram-box">
-            <div class="sram-head">
-              <div>
-                <h4>Battery SRAM (.sav)</h4>
-                <p class="muted" id="sram-status">Auto-saves cartridge RAM when modified.</p>
-              </div>
-            </div>
-            <div class="sram-actions">
-              <button class="btn btn-sm btn-secondary" id="btn-export-sram" disabled>Export .sav</button>
-              <label class="btn btn-sm btn-ghost file-btn">
-                Import .sav
-                <input type="file" id="sram-import-input" accept=".sav" hidden />
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <!-- Tab: ROM Vault -->
-        <div class="tab-panel" id="tab-library">
-          <div class="panel-header">
-            <div>
-              <h3>Smol ROM Vault</h3>
-              <p class="muted">8 MB local browser quota. Demo ROM uses 0 B.</p>
-            </div>
-            <label class="btn btn-sm btn-primary file-btn">
-              + Add .nes
-              <input type="file" id="library-file-input" accept=".nes" hidden />
-            </label>
-          </div>
-
-          <div class="vault-breakdown" id="vault-breakdown"></div>
-          <div class="rom-list" id="rom-list"></div>
-
-          <div class="vault-footer">
-            <button class="btn btn-sm btn-danger" id="btn-clear-vault">Clear Smol Vault</button>
-          </div>
-        </div>
-
-        <!-- Tab: Controls & Video -->
-        <div class="tab-panel" id="tab-controls">
-          <h3>Keyboard Controls</h3>
-          <div class="keymap-list">
-            <div class="keymap-row"><span>D-Pad</span><kbd>Arrow Keys / WASD</kbd></div>
-            <div class="keymap-row"><span>A Button (Dash)</span><kbd>Z / J</kbd></div>
-            <div class="keymap-row"><span>B Button</span><kbd>X / K</kbd></div>
-            <div class="keymap-row"><span>Start</span><kbd>Enter</kbd></div>
-            <div class="keymap-row"><span>Select</span><kbd>Shift</kbd></div>
-            <div class="keymap-row"><span>Quick Save / Load</span><kbd>F5 / F8</kbd></div>
-            <div class="keymap-row"><span>Pause / Resume</span><kbd>Space</kbd></div>
-          </div>
-
-          <div class="gamepad-status" id="gamepad-status">
-            Gamepad: Plug in a USB/Bluetooth controller & press any button.
-          </div>
-
-          <h3 style="margin-top: 16px;">Display Options</h3>
-          <label class="toggle-row">
-            <input type="checkbox" id="chk-crt" checked />
-            <span>CRT Scanline Filter</span>
-          </label>
-          <label class="toggle-row">
-            <input type="checkbox" id="chk-smooth" />
-            <span>Smooth Bilinear Scaling (off = crisp pixels)</span>
-          </label>
-        </div>
-      </aside>
-    </main>
-
-    <!-- Collapsible "Under the Hood" Learning & Debugger Drawer -->
-    <section class="inspector hidden" id="inspector-panel">
-      <div class="inspector-header">
-        <div>
-          <h3>Under the Hood: Live 6502 CPU & 2C02 PPU Inspector</h3>
-          <p class="muted">Watch instructions, scanlines, CHR tile sheets, and color palettes update live.</p>
-        </div>
-        <div class="inspector-actions">
-          <button class="btn btn-sm btn-secondary" id="btn-step-inst" disabled>Step 1 Instruction</button>
-          <button class="btn btn-sm btn-secondary" id="btn-step-frame" disabled>Step 1 Frame</button>
-        </div>
-      </div>
-
-      <div class="inspector-grid">
-        <div class="insp-card">
-          <h4>6502 CPU Registers</h4>
-          <div class="cpu-regs" id="cpu-regs">
-            <div><span>PC</span><strong id="reg-pc">$0000</strong></div>
-            <div><span>A</span><strong id="reg-a">$00</strong></div>
-            <div><span>X</span><strong id="reg-x">$00</strong></div>
-            <div><span>Y</span><strong id="reg-y">$00</strong></div>
-            <div><span>SP</span><strong id="reg-sp">$FD</strong></div>
-            <div><span>CYC</span><strong id="reg-cyc">0</strong></div>
-          </div>
-          <div class="cpu-flags" id="cpu-flags"></div>
-          <div class="ppu-beam">
-            Scanline: <strong id="ppu-sl">0</strong> • Dot: <strong id="ppu-dot">0</strong> • Frame: <strong id="ppu-frm">0</strong>
-          </div>
-        </div>
-
-        <div class="insp-card">
-          <h4>PPU Pattern Tables (CHR 8KB)</h4>
-          <div class="chr-canvases">
-            <div>
-              <canvas id="chr-table-0" width="128" height="128"></canvas>
-              <span class="muted">Table $0000 (BG/Tiles)</span>
-            </div>
-            <div>
-              <canvas id="chr-table-1" width="128" height="128"></canvas>
-              <span class="muted">Table $1000 (Sprites)</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="insp-card">
-          <h4>PPU Palettes ($3F00–$3F1F)</h4>
-          <div class="palette-swatches" id="palette-swatches"></div>
-          <div class="pipeline-notes">
-            <p><strong>How NES Rendering Works:</strong></p>
-            <ol>
-              <li><strong>CPU (1.79 MHz):</strong> Runs game logic, reads controller <code>$4016</code>, writes sprite positions to RAM <code>$0200</code>.</li>
-              <li><strong>VBlank NMI (60 Hz):</strong> After scanline 240, PPU fires NMI. Game triggers OAM DMA (<code>$4014</code>) to copy 64 sprites to PPU.</li>
-              <li><strong>PPU Scanlines (0–239):</strong> Draws 256×240 pixels using Nametable tile IDs + CHR 2-bit bitplanes + Palette RAM, plus up to 8 sprites per line.</li>
-              <li><strong>APU Mixer:</strong> Clocks Pulse 1/2, Triangle, Noise &amp; DMC into 44.1 kHz Web Audio samples.</li>
-            </ol>
-          </div>
-        </div>
-      </div>
-    </section>
+    </div>
   </div>
 
   <script type="module" src="src/web/app.js"></script>

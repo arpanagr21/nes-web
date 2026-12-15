@@ -169,9 +169,10 @@ class EmulatorApp {
     $('btn-reset').addEventListener('click', () => this.resetConsole());
     $('btn-turbo').addEventListener('click', () => {
       this.turbo = !this.turbo;
-      $('btn-turbo').textContent = this.turbo ? '2x' : '1x';
-      $('btn-turbo').classList.toggle('btn-accent', this.turbo);
-      this.showToast(this.turbo ? '2x Turbo Enabled' : 'Normal 1x Speed');
+      $('btn-turbo').textContent = this.turbo ? '2X' : '1X';
+      $('btn-turbo').classList.toggle('btn-gold', this.turbo);
+      $('hud-fps').textContent = this.turbo ? '120 HZ' : '60 HZ';
+      this.showToast(this.turbo ? '2X TURBO ON' : '1X NORMAL SPEED');
     });
 
     $('btn-qsave').addEventListener('click', () => this.saveToSlot(1));
@@ -180,7 +181,7 @@ class EmulatorApp {
     $('btn-mute').addEventListener('click', () => {
       const next = !this.audio.muted;
       this.audio.setMuted(next);
-      $('btn-mute').textContent = next ? 'Muted' : 'Sound On';
+      $('btn-mute').textContent = next ? 'MUTED' : 'SFX ON';
     });
 
     $('volume-slider').addEventListener('input', (e) => {
@@ -231,7 +232,7 @@ class EmulatorApp {
     $('btn-step-inst').addEventListener('click', () => {
       if (!this.running) return;
       this.paused = true;
-      $('btn-pause').textContent = 'Resume';
+      $('btn-pause').textContent = 'RESUME';
       this.nes.stepInstruction();
       this.drawFrame();
       this.updateInspector();
@@ -241,7 +242,7 @@ class EmulatorApp {
     $('btn-step-frame').addEventListener('click', () => {
       if (!this.running) return;
       this.paused = true;
-      $('btn-pause').textContent = 'Resume';
+      $('btn-pause').textContent = 'RESUME';
       this.nes.stepFrame();
       this.drawFrame();
       this.updateInspector();
@@ -390,7 +391,7 @@ class EmulatorApp {
 
     this.running = true;
     this.paused = false;
-    $('btn-pause').textContent = 'Pause';
+    $('btn-pause').textContent = 'PAUSE';
     this.updateStatusDot();
 
     await this.refreshStorageUI();
@@ -409,7 +410,7 @@ class EmulatorApp {
   togglePause() {
     if (!this.running) return;
     this.paused = !this.paused;
-    $('btn-pause').textContent = this.paused ? 'Resume' : 'Pause';
+    $('btn-pause').textContent = this.paused ? 'RESUME' : 'PAUSE';
     if (this.paused) this.audio.clear();
     this.updateStatusDot();
   }
@@ -419,7 +420,7 @@ class EmulatorApp {
     this.audio.clear();
     this.nes.reset(false);
     this.paused = false;
-    $('btn-pause').textContent = 'Pause';
+    $('btn-pause').textContent = 'PAUSE';
     this.updateStatusDot();
     this.showToast('Console Reset');
   }
