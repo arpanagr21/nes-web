@@ -251,7 +251,7 @@ class EmulatorApp {
       const enabled = e.target.checked;
       this.nes.setFourScore(enabled);
       $('chk-net-fourscore').checked = enabled;
-      if (this.netplay.connected && this.netplay.mySlot === 0) {
+      if (this.netplay.connected && this.netplay.mySlot === this.netplay.authoritySlot) {
         this.netplay.sendFourScore(enabled);
       }
       this.showToast(enabled ? '4P Four Score Enabled' : '2P Standard Mode');
@@ -261,7 +261,7 @@ class EmulatorApp {
       const enabled = e.target.checked;
       $('chk-fourscore').checked = enabled;
       this.nes.setFourScore(enabled);
-      if (this.netplay.connected && this.netplay.mySlot === 0) {
+      if (this.netplay.connected && this.netplay.mySlot === this.netplay.authoritySlot) {
         this.netplay.sendFourScore(enabled);
       }
     });
@@ -511,14 +511,11 @@ class EmulatorApp {
   }
 
   getRelayHttpBase() {
-    const raw = $('net-server-url').value.trim();
-    if (!raw) return window.location.origin;
-    return raw.replace(/\/+$/, '');
+    return window.location.origin;
   }
 
   getRelayWsUrl(pathAndQuery) {
-    const base = this.getRelayHttpBase();
-    const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    const wsBase = window.location.origin.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
     return `${wsBase}${pathAndQuery}`;
   }
 
@@ -617,27 +614,28 @@ class EmulatorApp {
   }
 
   handleNetStatus(status) {
-    const isOnline = status === 'connected' || status === 'synced';
-    $('btn-host-room').classList.toggle('hidden', isOnline);
-    $('btn-leave-room').classList.toggle('hidden', !isOnline);
-    $('btn-copy-invite').classList.toggle('hidden', !isOnline);
+    const active = status === 'connected' || status === 'synced' || status === 'reconnecting';
+    $('btn-host-room').classList.toggle('hidden', active);
+    $('btn-leave-room').classList.toggle('hidden', !active);
+    $('btn-copy-invite').classList.toggle('hidden', !active);
     $('net-state').textContent = status.toUpperCase();
 
-    if (!isOnline) {
+    if (!active) {
       $('net-slot').textContent = '-';
       $('net-ping').textContent = '-';
       this.renderNetPlayers(0, -1);
     } else if (status === 'synced') {
-      this.showToast('Synced with Host!');
+      this.showToast('Auto-synced room state!');
     }
   }
 
-  handleRoomInfo({ mySlot, playerMask, fourScore }) {
+  handleRoomInfo({ mySlot, playerMask, fourScore, authoritySlot }) {
+    const isAuth = mySlot === authoritySlot;
     $('net-state').textContent = `ROOM ${this.currentRoomCode}`;
-    $('net-slot').textContent = `P${mySlot + 1}${mySlot === 0 ? ' (HOST)' : ''}`;
+    $('net-slot').textContent = `P${mySlot + 1}${isAuth ? ' (HOST)' : ''}`;
     $('chk-net-fourscore').checked = fourScore;
     $('chk-fourscore').checked = fourScore;
-    $('chk-net-fourscore').disabled = mySlot !== 0;
+    $('chk-net-fourscore').disabled = !isAuth;
     this.renderNetPlayers(playerMask, mySlot);
   }
 
@@ -746,13 +744,13 @@ class EmulatorApp {
 
   resetConsole() {
     if (!this.running) return;
-    if (this.netplay.connected && this.netplay.mySlot !== 0) {
-      this.showToast('Only Host (P1) can reset online room');
+    if (this.netplay.connected && this.netplay.mySlot !== this.netplay.authoritySlot) {
+      this.showToast('Only active Host can reset online room');
       return;
     }
     this.audio.clear();
     this.nes.reset(false);
-    if (this.netplay.connected && this.netplay.mySlot === 0) {
+    if (this.netplay.connected && this.netplay.mySlot === this.netplay.authoritySlot) {
       this.netplay.sendReset();
     }
     this.paused = false;

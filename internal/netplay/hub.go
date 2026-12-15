@@ -19,19 +19,21 @@ const (
 	SendQueueSize      = 48
 	ReadTimeout        = 25 * time.Second
 	PingInterval       = 10 * time.Second
+	SlotGracePeriod    = 25 * time.Second
 	IdleRoomExpiration = 90 * time.Second
 )
 
 const (
-	MsgInput     byte = 0x01
-	MsgHash      byte = 0x02
-	MsgStateSync byte = 0x03
-	MsgRoomInfo  byte = 0x04
-	MsgPing      byte = 0x05
-	MsgPong      byte = 0x06
-	MsgFourScore byte = 0x07
-	MsgReset     byte = 0x08
-	MsgResyncReq byte = 0x09
+	MsgInput      byte = 0x01
+	MsgHash       byte = 0x02
+	MsgStateSync  byte = 0x03
+	MsgRoomInfo   byte = 0x04
+	MsgPing       byte = 0x05
+	MsgPong       byte = 0x06
+	MsgFourScore  byte = 0x07
+	MsgReset      byte = 0x08
+	MsgResyncReq  byte = 0x09
+	MsgCheckpoint byte = 0x0A
 )
 
 const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -40,6 +42,7 @@ type Client struct {
 	hub       *Hub
 	room      *Room
 	slot      int
+	playerKey string
 	ws        *WSConn
 	send      chan []byte
 	closeOnce sync.Once
@@ -64,13 +67,18 @@ func (c *Client) close() {
 }
 
 type Room struct {
-	mu        sync.Mutex
-	code      string
-	token     string
-	crc32     string
-	fourScore bool
-	createdAt time.Time
-	players   [MaxPlayersPerRoom]*Client
+	mu            sync.Mutex
+	code          string
+	token         string
+	crc32         string
+	fourScore     bool
+	createdAt     time.Time
+	lastActiveAt  time.Time
+	authoritySlot int
+	players       [MaxPlayersPerRoom]*Client
+	reservedKeys  [MaxPlayersPerRoom]string
+	reservedUntil [MaxPlayersPerRoom]time.Time
+	checkpoint    []byte // Bounded <= 32 KB last state snapshot for full disconnect auto-heal
 }
 
 func (r *Room) playerMaskLocked() byte {
@@ -83,18 +91,29 @@ func (r *Room) playerMaskLocked() byte {
 	return mask
 }
 
+func (r *Room) updateAuthorityLocked() {
+	for i := 0; i < MaxPlayersPerRoom; i++ {
+		if r.players[i] != nil {
+			r.authoritySlot = i
+			return
+		}
+	}
+	r.authoritySlot = 0
+}
+
 func (r *Room) broadcastRoomInfoLocked() {
 	mask := r.playerMaskLocked()
 	var fs byte
 	if r.fourScore {
 		fs = 1
 	}
+	auth := byte(r.authoritySlot)
 	for i := 0; i < MaxPlayersPerRoom; i++ {
 		cl := r.players[i]
 		if cl == nil {
 			continue
 		}
-		pkt := []byte{MsgRoomInfo, byte(i), mask, fs}
+		pkt := []byte{MsgRoomInfo, byte(i), mask, fs, auth}
 		cl.enqueue(pkt)
 	}
 }
@@ -118,8 +137,8 @@ func NewHub(allowedOrigins []string, trustProxy bool) *Hub {
 	}
 	h := &Hub{
 		rooms:          make(map[string]*Room),
-		createLimiter:  NewIPRateLimiter(5.0/60.0, 5, 10000),  // 5 rooms/min per IP
-		wsLimiter:      NewIPRateLimiter(12.0/60.0, 8, 10000), // 12 joins/min per IP
+		createLimiter:  NewIPRateLimiter(5.0/60.0, 5, 10000),   // 5 rooms/min per IP
+		wsLimiter:      NewIPRateLimiter(20.0/60.0, 12, 10000), // 20 reconnects/joins per min per IP
 		allowedOrigins: origins,
 		trustProxy:     trustProxy,
 	}
@@ -128,7 +147,7 @@ func NewHub(allowedOrigins []string, trustProxy bool) *Hub {
 }
 
 func (h *Hub) reapIdleRooms() {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
 		now := time.Now()
@@ -136,7 +155,7 @@ func (h *Hub) reapIdleRooms() {
 		for code, room := range h.rooms {
 			room.mu.Lock()
 			empty := room.playerMaskLocked() == 0
-			stale := empty && now.Sub(room.createdAt) > IdleRoomExpiration
+			stale := empty && now.Sub(room.lastActiveAt) > IdleRoomExpiration
 			room.mu.Unlock()
 			if stale {
 				delete(h.rooms, code)
@@ -180,6 +199,21 @@ func isValidCrc32Hex(s string) bool {
 	return true
 }
 
+func sanitizePlayerKey(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) < 8 || len(s) > 64 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'
+		if !ok {
+			return ""
+		}
+	}
+	return s
+}
+
 func (h *Hub) HandleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -212,6 +246,7 @@ func (h *Hub) HandleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	now := time.Now()
 	h.mu.Lock()
 	if len(h.rooms) >= MaxRooms {
 		h.mu.Unlock()
@@ -239,11 +274,12 @@ func (h *Hub) HandleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.rooms[code] = &Room{
-		code:      code,
-		token:     token,
-		crc32:     crc,
-		fourScore: req.FourScore,
-		createdAt: time.Now(),
+		code:         code,
+		token:        token,
+		crc32:        crc,
+		fourScore:    req.FourScore,
+		createdAt:    now,
+		lastActiveAt: now,
 	}
 	h.mu.Unlock()
 
@@ -268,6 +304,7 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	code := strings.ToUpper(strings.TrimSpace(q.Get("room")))
 	token := strings.TrimSpace(q.Get("t"))
 	crc := strings.ToLower(strings.TrimSpace(q.Get("crc")))
+	playerKey := sanitizePlayerKey(q.Get("pk"))
 
 	h.mu.RLock()
 	room, exists := h.rooms[code]
@@ -292,34 +329,77 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client := &Client{
-		hub:  h,
-		room: room,
-		ws:   ws,
-		send: make(chan []byte, SendQueueSize),
+		hub:       h,
+		room:      room,
+		playerKey: playerKey,
+		ws:        ws,
+		send:      make(chan []byte, SendQueueSize),
 	}
+
+	now := time.Now()
+	var staleOld *Client
+	var authClient *Client
+	var escrowCheckpoint []byte
 
 	room.mu.Lock()
 	assigned := -1
-	for i := 0; i < MaxPlayersPerRoom; i++ {
-		if room.players[i] == nil {
-			assigned = i
-			room.players[i] = client
-			break
+
+	// 1. Reclaim reserved/existing slot if reconnecting with matching playerKey
+	if playerKey != "" {
+		for i := 0; i < MaxPlayersPerRoom; i++ {
+			if room.reservedKeys[i] == playerKey && (room.players[i] != nil || now.Before(room.reservedUntil[i])) {
+				assigned = i
+				if room.players[i] != nil {
+					staleOld = room.players[i]
+				}
+				break
+			}
 		}
 	}
+
+	// 2. Otherwise take first free non-reserved slot
+	if assigned == -1 {
+		for i := 0; i < MaxPlayersPerRoom; i++ {
+			if room.players[i] == nil && (room.reservedKeys[i] == "" || now.After(room.reservedUntil[i])) {
+				assigned = i
+				break
+			}
+		}
+	}
+
 	if assigned == -1 {
 		room.mu.Unlock()
 		_ = ws.Close()
 		return
 	}
+
 	client.slot = assigned
+	room.players[assigned] = client
+	if playerKey != "" {
+		room.reservedKeys[assigned] = playerKey
+		room.reservedUntil[assigned] = now.Add(SlotGracePeriod)
+	}
+	room.lastActiveAt = now
+	room.updateAuthorityLocked()
 	room.broadcastRoomInfoLocked()
-	host := room.players[0]
+
+	if room.authoritySlot != assigned && room.players[room.authoritySlot] != nil {
+		authClient = room.players[room.authoritySlot]
+	} else if len(room.checkpoint) > 0 {
+		escrowCheckpoint = make([]byte, len(room.checkpoint))
+		copy(escrowCheckpoint, room.checkpoint)
+	}
 	room.mu.Unlock()
 
-	// Ask host to sync state if a guest joins mid-session
-	if assigned > 0 && host != nil {
-		host.enqueue([]byte{MsgResyncReq})
+	if staleOld != nil {
+		staleOld.close()
+	}
+
+	// Auto-heal: request live state from current authority, or restore from server checkpoint escrow
+	if authClient != nil {
+		authClient.enqueue([]byte{MsgResyncReq})
+	} else if len(escrowCheckpoint) > 0 {
+		client.enqueue(escrowCheckpoint)
 	}
 
 	go client.writePump()
@@ -372,7 +452,6 @@ func (c *Client) readPump() {
 		}
 		msgCount++
 		if msgCount > MaxMsgsPerSec {
-			// Flooding client: disconnect immediately
 			return
 		}
 
@@ -391,7 +470,6 @@ func (c *Client) handleMessage(msg []byte) {
 		if len(msg) != 7 {
 			return
 		}
-		// Never trust client-claimed slot; enforce authenticated slot
 		out := make([]byte, 7)
 		copy(out, msg)
 		out[1] = byte(c.slot)
@@ -407,47 +485,87 @@ func (c *Client) handleMessage(msg []byte) {
 		c.enqueue(pong)
 
 	case MsgHash:
-		if c.slot != 0 || len(msg) != 9 {
+		if len(msg) != 9 {
+			return
+		}
+		c.room.mu.Lock()
+		isAuth := c.slot == c.room.authoritySlot
+		c.room.mu.Unlock()
+		if !isAuth {
 			return
 		}
 		c.broadcastOthers(msg)
 
 	case MsgStateSync:
-		if c.slot != 0 || len(msg) < 6 || len(msg) > MaxWSFrameBytes {
+		if len(msg) < 6 || len(msg) > MaxWSFrameBytes {
+			return
+		}
+		c.room.mu.Lock()
+		isAuth := c.slot == c.room.authoritySlot
+		if isAuth {
+			// Also update server checkpoint escrow in-place
+			c.room.checkpoint = append(c.room.checkpoint[:0], msg...)
+		}
+		c.room.mu.Unlock()
+		if !isAuth {
 			return
 		}
 		c.broadcastOthers(msg)
 
-	case MsgFourScore:
-		if c.slot != 0 || len(msg) != 2 {
+	case MsgCheckpoint:
+		if len(msg) < 6 || len(msg) > MaxWSFrameBytes {
 			return
 		}
 		c.room.mu.Lock()
-		c.room.fourScore = msg[1] != 0
-		c.room.broadcastRoomInfoLocked()
+		if c.slot == c.room.authoritySlot {
+			c.room.checkpoint = append(c.room.checkpoint[:0], msg...)
+			c.room.checkpoint[0] = MsgStateSync
+			c.room.lastActiveAt = time.Now()
+		}
+		c.room.mu.Unlock()
+
+	case MsgFourScore:
+		if len(msg) != 2 {
+			return
+		}
+		c.room.mu.Lock()
+		if c.slot == c.room.authoritySlot {
+			c.room.fourScore = msg[1] != 0
+			c.room.broadcastRoomInfoLocked()
+		}
 		c.room.mu.Unlock()
 
 	case MsgReset:
-		if c.slot != 0 || len(msg) != 1 {
+		if len(msg) != 1 {
+			return
+		}
+		c.room.mu.Lock()
+		isAuth := c.slot == c.room.authoritySlot
+		if isAuth {
+			c.room.checkpoint = nil
+		}
+		c.room.mu.Unlock()
+		if !isAuth {
 			return
 		}
 		c.broadcastOthers(msg)
 
 	case MsgResyncReq:
-		if c.slot == 0 || len(msg) != 1 {
+		if len(msg) != 1 {
 			return
 		}
 		c.room.mu.Lock()
-		host := c.room.players[0]
+		auth := c.room.players[c.room.authoritySlot]
 		c.room.mu.Unlock()
-		if host != nil {
-			host.enqueue([]byte{MsgResyncReq})
+		if auth != nil && auth != c {
+			auth.enqueue([]byte{MsgResyncReq})
 		}
 	}
 }
 
 func (c *Client) broadcastOthers(msg []byte) {
 	c.room.mu.Lock()
+	c.room.lastActiveAt = time.Now()
 	for i := 0; i < MaxPlayersPerRoom; i++ {
 		peer := c.room.players[i]
 		if peer != nil && peer != c {
@@ -458,26 +576,20 @@ func (c *Client) broadcastOthers(msg []byte) {
 }
 
 func (h *Hub) removeClient(c *Client) {
+	now := time.Now()
 	c.room.mu.Lock()
 	if c.slot >= 0 && c.slot < MaxPlayersPerRoom && c.room.players[c.slot] == c {
 		c.room.players[c.slot] = nil
+		if c.playerKey != "" {
+			c.room.reservedKeys[c.slot] = c.playerKey
+			c.room.reservedUntil[c.slot] = now.Add(SlotGracePeriod)
+		}
+		c.room.lastActiveAt = now
+		c.room.updateAuthorityLocked()
 	}
 	mask := c.room.playerMaskLocked()
 	if mask != 0 {
 		c.room.broadcastRoomInfoLocked()
 	}
 	c.room.mu.Unlock()
-
-	if mask == 0 {
-		h.mu.Lock()
-		if cur, ok := h.rooms[c.room.code]; ok && cur == c.room {
-			cur.mu.Lock()
-			stillEmpty := cur.playerMaskLocked() == 0
-			cur.mu.Unlock()
-			if stillEmpty {
-				delete(h.rooms, c.room.code)
-			}
-		}
-		h.mu.Unlock()
-	}
 }

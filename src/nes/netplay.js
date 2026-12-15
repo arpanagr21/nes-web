@@ -10,13 +10,28 @@ export const NET_MSG = {
   FOUR_SCORE: 0x07,
   RESET: 0x08,
   RESYNC_REQ: 0x09,
+  CHECKPOINT: 0x0a,
 };
 
 const RING_SIZE = 16;
 
+function getOrCreatePlayerKey() {
+  try {
+    const k = 'nes_web_player_key';
+    let val = sessionStorage.getItem(k);
+    if (!val) {
+      val = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`);
+      sessionStorage.setItem(k, val);
+    }
+    return val;
+  } catch {
+    return `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
 /**
  * Zero-GC deterministic rollback netplay engine for 2..4 players.
- * Exchanges 7-byte binary controller inputs over WebSocket.
+ * Supports automatic reconnect, slot reclamation, host authority migration, and server checkpoints.
  */
 export class NetplayClient {
   constructor(nes, callbacks = {}) {
@@ -27,8 +42,15 @@ export class NetplayClient {
     this.onReset = callbacks.onReset || (() => {});
 
     this.ws = null;
+    this.wsUrl = '';
+    this.manualDisconnect = false;
+    this.reconnectTimer = null;
+    this.reconnectAttempts = 0;
+    this.playerKey = getOrCreatePlayerKey();
+
     this.connected = false;
     this.mySlot = 0;
+    this.authoritySlot = 0;
     this.playerMask = 1;
     this.fourScore = false;
     this.inputDelay = 2;
@@ -75,15 +97,29 @@ export class NetplayClient {
   }
 
   connect({ wsUrl }) {
-    this.disconnect();
-    this.resetSyncState(0);
+    this.clearTimers();
+    if (this.ws) {
+      try { this.ws.close(1000, 'reconnect'); } catch {}
+      this.ws = null;
+    }
+    this.manualDisconnect = false;
+    const sep = wsUrl.includes('?') ? '&' : '?';
+    this.wsUrl = wsUrl.includes('pk=') ? wsUrl : `${wsUrl}${sep}pk=${encodeURIComponent(this.playerKey)}`;
+    this.openSocket(true);
+  }
 
-    const ws = new WebSocket(wsUrl);
+  openSocket(isInitial) {
+    if (isInitial) {
+      this.resetSyncState(0);
+      this.reconnectAttempts = 0;
+    }
+    const ws = new WebSocket(this.wsUrl);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
     ws.onopen = () => {
       this.connected = true;
+      this.reconnectAttempts = 0;
       this.onStatus('connected');
       this.sendPing();
       this.pingTimer = setInterval(() => this.sendPing(), 2500);
@@ -95,19 +131,34 @@ export class NetplayClient {
     };
 
     ws.onerror = () => {
-      this.onError('WebSocket connection error');
+      if (!this.manualDisconnect && this.reconnectAttempts === 0) {
+        this.onError('Connection hiccup — auto-reconnecting...');
+      }
     };
 
-    ws.onclose = (ev) => {
-      const wasConnected = this.connected;
-      this.cleanup();
-      if (wasConnected || ev.code !== 1000) {
+    ws.onclose = () => {
+      this.connected = false;
+      if (this.pingTimer) {
+        clearInterval(this.pingTimer);
+        this.pingTimer = null;
+      }
+      if (!this.manualDisconnect && this.wsUrl && this.reconnectAttempts < 6) {
+        const delayMs = Math.min(8000, 500 * (1 << this.reconnectAttempts));
+        this.reconnectAttempts++;
+        this.onStatus('reconnecting');
+        this.reconnectTimer = setTimeout(() => {
+          if (!this.manualDisconnect) this.openSocket(false);
+        }, delayMs);
+      } else {
         this.onStatus('disconnected');
       }
     };
   }
 
   disconnect() {
+    this.manualDisconnect = true;
+    this.wsUrl = '';
+    this.clearTimers();
     if (this.ws) {
       const ws = this.ws;
       this.ws = null;
@@ -117,15 +168,18 @@ export class NetplayClient {
         // ignore
       }
     }
-    this.cleanup();
+    this.connected = false;
     this.onStatus('disconnected');
   }
 
-  cleanup() {
-    this.connected = false;
+  clearTimers() {
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
   }
 
@@ -142,20 +196,20 @@ export class NetplayClient {
   }
 
   sendFourScore(enabled) {
-    if (this.mySlot !== 0) return;
+    if (this.mySlot !== this.authoritySlot) return;
     this.sendBytes(new Uint8Array([NET_MSG.FOUR_SCORE, enabled ? 1 : 0]));
   }
 
   sendReset() {
-    if (this.mySlot !== 0) return;
+    if (this.mySlot !== this.authoritySlot) return;
     this.resetSyncState(0);
     this.sendBytes(new Uint8Array([NET_MSG.RESET]));
   }
 
-  sendStateSync() {
-    if (this.mySlot !== 0 || !this.nes.cartridge) return;
+  sendStatePacket(msgType) {
+    if (this.mySlot !== this.authoritySlot || !this.nes.cartridge) return;
     const len = this.nes.saveBinaryState(this.syncBuf.subarray(5));
-    this.syncBuf[0] = NET_MSG.STATE_SYNC;
+    this.syncBuf[0] = msgType;
     this.syncDv.setUint32(1, this.frame >>> 0, true);
     this.sendBytes(this.syncBuf.subarray(0, 5 + len));
   }
@@ -171,11 +225,13 @@ export class NetplayClient {
         this.mySlot = pkt[1];
         this.playerMask = pkt[2];
         this.fourScore = pkt[3] !== 0;
+        this.authoritySlot = pkt.length >= 5 ? pkt[4] : 0;
         this.nes.setFourScore(this.fourScore);
         this.onRoomInfo({
           mySlot: this.mySlot,
           playerMask: this.playerMask,
           fourScore: this.fourScore,
+          authoritySlot: this.authoritySlot,
         });
         break;
       }
@@ -197,14 +253,18 @@ export class NetplayClient {
       }
 
       case NET_MSG.RESYNC_REQ: {
-        if (this.mySlot === 0) {
-          this.sendStateSync();
+        if (this.mySlot === this.authoritySlot) {
+          this.sendStatePacket(NET_MSG.STATE_SYNC);
         }
         break;
       }
 
       case NET_MSG.STATE_SYNC: {
-        if (this.mySlot === 0 || pkt.length < 6) return;
+        if (pkt.length < 6) return;
+        // Accept sync if we're not the authority (or if server sent escrow checkpoint on solo reconnect)
+        if (this.mySlot === this.authoritySlot && this.frame > 0 && (this.playerMask & ~(1 << this.mySlot)) !== 0) {
+          return;
+        }
         const hostFrame = dv.getUint32(1, true);
         this.nes.loadBinaryState(pkt.subarray(5));
         this.resetSyncState(hostFrame);
@@ -213,7 +273,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.HASH: {
-        if (this.mySlot === 0 || pkt.length !== 9) return;
+        if (this.mySlot === this.authoritySlot || pkt.length !== 9) return;
         const hostFrame = dv.getUint32(1, true);
         const hostHash = dv.getUint32(5, true);
         if (hostFrame === this.frame && this.nes.stateHash() !== hostHash) {
@@ -223,7 +283,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.RESET: {
-        if (this.mySlot === 0) return;
+        if (this.mySlot === this.authoritySlot) return;
         this.nes.reset(false);
         this.resetSyncState(0);
         this.onReset();
@@ -236,7 +296,6 @@ export class NetplayClient {
     if (slot === this.mySlot || slot >= 4) return;
     if (frame <= this.confirmedFrame[slot]) return;
 
-    // Fill any unconfirmed intermediate frames with last known value so predictions stay contiguous
     const last = this.confirmedFrame[slot] >= 0 ? this.inputs[slot][this.confirmedFrame[slot] & 255] : 0;
     for (let f = this.confirmedFrame[slot] + 1; f < frame; f++) {
       if (f >= this.frame) {
@@ -298,7 +357,7 @@ export class NetplayClient {
           this.stateLen[idx] = this.nes.saveBinaryState(this.stateRing[idx]);
           this.stateFrame[idx] = f;
           this.applyInputsForFrame(f);
-          this.nes.stepFrame(false); // Headless fast-forward
+          this.nes.stepFrame(false);
         }
         this.rollbackCount++;
       }
@@ -313,12 +372,17 @@ export class NetplayClient {
     this.nes.stepFrame(true);
     this.frame++;
 
-    // 4. Periodic state hash check from Host
-    if (this.mySlot === 0 && (this.frame % 120) === 0) {
-      this.hashPkt[0] = NET_MSG.HASH;
-      this.hashDv.setUint32(1, this.frame >>> 0, true);
-      this.hashDv.setUint32(5, this.nes.stateHash() >>> 0, true);
-      this.sendBytes(this.hashPkt);
+    // 4. Periodic state hash (2s) + server checkpoint escrow (5s) from current authority
+    if (this.mySlot === this.authoritySlot) {
+      if ((this.frame % 120) === 0) {
+        this.hashPkt[0] = NET_MSG.HASH;
+        this.hashDv.setUint32(1, this.frame >>> 0, true);
+        this.hashDv.setUint32(5, this.nes.stateHash() >>> 0, true);
+        this.sendBytes(this.hashPkt);
+      }
+      if ((this.frame % 300) === 0) {
+        this.sendStatePacket(NET_MSG.CHECKPOINT);
+      }
     }
   }
 }

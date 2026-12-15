@@ -68,7 +68,7 @@ func writeClientMaskedBinary(t *testing.T, conn net.Conn, payload []byte) {
 	var mask [4]byte
 	_, _ = rand.Read(mask[:])
 	var hdr [2]byte
-	hdr[0] = 0x82 // FIN + binary
+	hdr[0] = 0x82
 	hdr[1] = 0x80 | byte(len(payload))
 	if len(payload) >= 126 {
 		t.Fatalf("helper only supports <126 bytes")
@@ -117,7 +117,6 @@ func TestHub4PlayerRoomSecurityAndSlotEnforcement(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	// Create room
 	resp, err := http.Post(srv.URL+"/api/rooms", "application/json", bytes.NewBufferString(`{"crc32":"deadbeef","fourScore":true}`))
 	if err != nil {
 		t.Fatal(err)
@@ -144,32 +143,63 @@ func TestHub4PlayerRoomSecurityAndSlotEnforcement(t *testing.T) {
 		t.Fatalf("expected 403 for bad token, got %d", badResp.StatusCode)
 	}
 
-	// Connect P1 and P2
-	wsURL := srv.URL + "/ws?room=" + created.Code + "&t=" + created.Token + "&crc=deadbeef"
-	c1, br1 := dialTestWS(t, wsURL)
+	// Connect P1 and P2 with player keys
+	wsBase := srv.URL + "/ws?room=" + created.Code + "&t=" + created.Token + "&crc=deadbeef"
+	c1, br1 := dialTestWS(t, wsBase+"&pk=playeronekey1")
 	defer c1.Close()
 	info1 := readServerBinary(t, br1)
-	if info1[0] != MsgRoomInfo || info1[1] != 0 || info1[3] != 1 {
+	if info1[0] != MsgRoomInfo || info1[1] != 0 || info1[3] != 1 || info1[4] != 0 {
 		t.Fatalf("unexpected P1 room info: %v", info1)
 	}
 
-	c2, br2 := dialTestWS(t, wsURL)
+	c2, br2 := dialTestWS(t, wsBase+"&pk=playertwokey2")
 	defer c2.Close()
-	_ = readServerBinary(t, br2) // P2 info
+	_ = readServerBinary(t, br2)
 
-	// P2 tries to spoof slot 0 in MsgInput; server must overwrite byte 1 with slot 1!
+	// P2 tries to spoof slot 0 in MsgInput; server must overwrite byte 1 with slot 1
 	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
 	writeClientMaskedBinary(t, c2, []byte{MsgInput, 0, 10, 0, 0, 0, 0x81})
 
-	// P1 receives MsgRoomInfo (updated mask) then MsgResyncReq then P2's MsgInput
+	gotInput := false
 	for tries := 0; tries < 5; tries++ {
 		pkt := readServerBinary(t, br1)
 		if pkt[0] == MsgInput {
 			if pkt[1] != 1 || pkt[6] != 0x81 {
 				t.Fatalf("expected server-enforced slot 1 and buttons 0x81, got %v", pkt)
 			}
-			return
+			gotInput = true
+			break
 		}
 	}
-	t.Fatal("P1 never received P2 input packet")
+	if !gotInput {
+		t.Fatal("P1 never received P2 input packet")
+	}
+
+	// P1 uploads a checkpoint, then disconnects -> P2 becomes authority, and P1 reclaims slot 0!
+	writeClientMaskedBinary(t, c1, []byte{MsgCheckpoint, 5, 0, 0, 0, 0x4e, 0x53, 0x01, 0x99})
+	time.Sleep(30 * time.Millisecond)
+	_ = c1.Close()
+
+	// P2 should receive RoomInfo promoting authoritySlot to 1
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	promoted := false
+	for tries := 0; tries < 5; tries++ {
+		pkt := readServerBinary(t, br2)
+		if pkt[0] == MsgRoomInfo && pkt[4] == 1 {
+			promoted = true
+			break
+		}
+	}
+	if !promoted {
+		t.Fatal("P2 was not promoted to authoritySlot=1 after P1 disconnect")
+	}
+
+	// P1 reconnects with pk=playeronekey1 -> reclaims slot 0 and receives MsgResyncReq at P2
+	c1b, br1b := dialTestWS(t, wsBase+"&pk=playeronekey1")
+	defer c1b.Close()
+	_ = c1b.SetReadDeadline(time.Now().Add(2 * time.Second))
+	info1b := readServerBinary(t, br1b)
+	if info1b[0] != MsgRoomInfo || info1b[1] != 0 {
+		t.Fatalf("expected P1 to reclaim slot 0, got %v", info1b)
+	}
 }
