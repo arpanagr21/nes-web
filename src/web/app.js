@@ -163,7 +163,7 @@ class EmulatorApp {
   syncInputs() {
     const p1 = this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0];
     this.localInputMask = p1;
-    if (this.netplay.connected) {
+    if (this.netplay.isActive()) {
       return;
     }
     this.nes.setControllerMask(1, p1);
@@ -653,6 +653,7 @@ class EmulatorApp {
       $('net-slot').textContent = '-';
       $('net-ping').textContent = '-';
       this.renderNetPlayers(0, -1);
+      for (let p = 1; p <= 4; p++) this.nes.setControllerMask(p, 0);
     } else {
       this.updateShareLink();
       if (status === 'synced') {
@@ -806,13 +807,13 @@ class EmulatorApp {
 
       const dt = Math.min(50, now - this.lastFrameTime);
       this.lastFrameTime = now;
-      const speedMult = this.netplay.connected ? 1 : (this.turbo ? 2 : 1);
+      const speedMult = this.netplay.isActive() ? 1 : (this.turbo ? 2 : 1);
       this.accumulatorMs += dt * speedMult;
 
       let stepped = false;
       let loops = 0;
       while (this.accumulatorMs >= STEP_MS && loops < 4) {
-        if (this.netplay.connected) {
+        if (this.netplay.isActive()) {
           this.netplay.stepFrame(this.localInputMask);
         } else {
           this.nes.stepFrame(true);

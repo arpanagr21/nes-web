@@ -42,6 +42,7 @@ export class NetplayClient {
     this.playerKey = makePlayerKey();
 
     this.connected = false;
+    this.roomJoined = false;
     this.mySlot = 0;
     this.authoritySlot = 0;
     this.playerMask = 1;
@@ -81,6 +82,10 @@ export class NetplayClient {
     this.pingTimer = null;
   }
 
+  isActive() {
+    return Boolean(this.wsUrl && !this.manualDisconnect);
+  }
+
   resetSyncState(startFrame = 0) {
     this.frame = startFrame;
     this.stateFrame.fill(-1);
@@ -108,6 +113,7 @@ export class NetplayClient {
       this.ws = null;
     }
     this.manualDisconnect = false;
+    this.roomJoined = false;
     const sep = wsUrl.includes('?') ? '&' : '?';
     this.wsUrl = wsUrl.includes('pk=') ? wsUrl : `${wsUrl}${sep}pk=${encodeURIComponent(this.playerKey)}`;
     this.openSocket(true);
@@ -172,6 +178,7 @@ export class NetplayClient {
   disconnect() {
     this.manualDisconnect = true;
     this.wsUrl = '';
+    this.roomJoined = false;
     this.clearTimers();
     if (this.ws) {
       this.detachSocket(this.ws);
@@ -231,10 +238,15 @@ export class NetplayClient {
     switch (type) {
       case NET_MSG.ROOM_INFO: {
         if (pkt.length < 4) return;
+        const firstJoin = !this.roomJoined;
         this.mySlot = pkt[1];
         this.playerMask = pkt[2];
         this.fourScore = pkt[3] !== 0;
         this.authoritySlot = pkt.length >= 5 ? pkt[4] : 0;
+        this.roomJoined = true;
+        if (firstJoin) {
+          this.resetSyncState(this.frame);
+        }
         this.nes.setFourScore(this.fourScore);
         this.onRoomInfo({
           mySlot: this.mySlot,
@@ -363,7 +375,7 @@ export class NetplayClient {
   }
 
   stepFrame(localMask) {
-    if (!this.nes.cartridge) return;
+    if (!this.nes.cartridge || !this.roomJoined) return;
 
     // 1. Record & send local input at (frame + inputDelay)
     const targetFrame = this.frame + this.inputDelay;
