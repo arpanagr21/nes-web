@@ -121,9 +121,35 @@ class EmulatorApp {
     this.frameCounterForSram = 0;
     this.toastTimer = null;
 
+    // Input bitmasks (combining Keyboard + Virtual Touch Pad + Physical Gamepads 1 & 2)
+    this.keyboardMask = [0, 0];
+    this.virtualMask = 0;
+    this.gamepadMask = [0, 0];
+
     this.bindUI();
+    this.autoShowTouchPad();
     this.refreshStorageUI();
     this.renderSaveSlots([]);
+  }
+
+  autoShowTouchPad() {
+    const isTouch = window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    if (isTouch) {
+      $('virtual-pad').classList.remove('hidden');
+    }
+  }
+
+  setMaskBit(mask, btn, pressed) {
+    return pressed ? (mask | (1 << btn)) : (mask & ~(1 << btn));
+  }
+
+  syncInputs() {
+    const p1 = this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0];
+    const p2 = this.keyboardMask[1] | this.gamepadMask[1];
+    for (let b = 0; b < 8; b++) {
+      this.nes.setControllerButton(1, b, (p1 & (1 << b)) !== 0);
+      this.nes.setControllerButton(2, b, (p2 & (1 << b)) !== 0);
+    }
   }
 
   showToast(msg) {
@@ -277,7 +303,8 @@ class EmulatorApp {
       const btn = KEY_MAP[e.code];
       if (btn !== undefined) {
         e.preventDefault();
-        this.nes.setControllerButton(1, btn, true);
+        this.keyboardMask[0] = this.setMaskBit(this.keyboardMask[0], btn, true);
+        this.syncInputs();
       }
     });
 
@@ -285,55 +312,152 @@ class EmulatorApp {
       const btn = KEY_MAP[e.code];
       if (btn !== undefined) {
         e.preventDefault();
-        this.nes.setControllerButton(1, btn, false);
+        this.keyboardMask[0] = this.setMaskBit(this.keyboardMask[0], btn, false);
+        this.syncInputs();
       }
     });
 
-    // Virtual Gamepad (mouse + touch)
-    document.querySelectorAll('#virtual-pad [data-btn]').forEach((el) => {
+    // Virtual Gamepad: Multi-touch D-Pad thumb-slide + A/B/Select/Start + mouse support
+    const dpadEl = document.querySelector('#virtual-pad .dpad');
+    const dpadButtons = {
+      UP: dpadEl.querySelector('[data-btn="UP"]'),
+      DOWN: dpadEl.querySelector('[data-btn="DOWN"]'),
+      LEFT: dpadEl.querySelector('[data-btn="LEFT"]'),
+      RIGHT: dpadEl.querySelector('[data-btn="RIGHT"]'),
+    };
+    const dirBits = (1 << Button.UP) | (1 << Button.DOWN) | (1 << Button.LEFT) | (1 << Button.RIGHT);
+
+    const applyDpadCoords = (clientX, clientY) => {
+      const rect = dpadEl.getBoundingClientRect();
+      const nx = (clientX - rect.left) / rect.width;
+      const ny = (clientY - rect.top) / rect.height;
+      const up = ny < 0.36;
+      const down = ny > 0.64;
+      const left = nx < 0.36;
+      const right = nx > 0.64;
+
+      this.virtualMask &= ~dirBits;
+      if (up) this.virtualMask |= (1 << Button.UP);
+      if (down) this.virtualMask |= (1 << Button.DOWN);
+      if (left) this.virtualMask |= (1 << Button.LEFT);
+      if (right) this.virtualMask |= (1 << Button.RIGHT);
+
+      dpadButtons.UP.classList.toggle('active', up);
+      dpadButtons.DOWN.classList.toggle('active', down);
+      dpadButtons.LEFT.classList.toggle('active', left);
+      dpadButtons.RIGHT.classList.toggle('active', right);
+      this.syncInputs();
+    };
+
+    const clearDpad = () => {
+      this.virtualMask &= ~dirBits;
+      Object.values(dpadButtons).forEach((el) => el.classList.remove('active'));
+      this.syncInputs();
+    };
+
+    const handleDpadTouch = (e) => {
+      e.preventDefault();
+      const rect = dpadEl.getBoundingClientRect();
+      const touch = Array.from(e.touches).find(
+        (t) =>
+          t.clientX >= rect.left - 24 &&
+          t.clientX <= rect.right + 24 &&
+          t.clientY >= rect.top - 24 &&
+          t.clientY <= rect.bottom + 24
+      );
+      if (!touch) {
+        clearDpad();
+      } else {
+        applyDpadCoords(touch.clientX, touch.clientY);
+      }
+    };
+
+    dpadEl.addEventListener('touchstart', handleDpadTouch, { passive: false });
+    dpadEl.addEventListener('touchmove', handleDpadTouch, { passive: false });
+    dpadEl.addEventListener('touchend', handleDpadTouch, { passive: false });
+    dpadEl.addEventListener('touchcancel', clearDpad, { passive: false });
+
+    // Mouse fallback for D-Pad on desktop
+    let dpadMouseDown = false;
+    dpadEl.addEventListener('mousedown', (e) => {
+      dpadMouseDown = true;
+      applyDpadCoords(e.clientX, e.clientY);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (dpadMouseDown) applyDpadCoords(e.clientX, e.clientY);
+    });
+    window.addEventListener('mouseup', () => {
+      if (dpadMouseDown) {
+        dpadMouseDown = false;
+        clearDpad();
+      }
+    });
+
+    // A, B, Select, Start buttons (multi-touch + mouse)
+    document.querySelectorAll('#virtual-pad .pill-btn, #virtual-pad .round-btn').forEach((el) => {
       const btn = Button[el.dataset.btn];
       const press = (e) => {
         e.preventDefault();
         el.classList.add('active');
-        this.nes.setControllerButton(1, btn, true);
+        this.virtualMask = this.setMaskBit(this.virtualMask, btn, true);
+        this.syncInputs();
       };
       const release = (e) => {
         e.preventDefault();
         el.classList.remove('active');
-        this.nes.setControllerButton(1, btn, false);
+        this.virtualMask = this.setMaskBit(this.virtualMask, btn, false);
+        this.syncInputs();
       };
-      el.addEventListener('pointerdown', press);
-      el.addEventListener('pointerup', release);
-      el.addEventListener('pointerleave', release);
-      el.addEventListener('pointercancel', release);
+      el.addEventListener('touchstart', press, { passive: false });
+      el.addEventListener('touchend', release, { passive: false });
+      el.addEventListener('touchcancel', release, { passive: false });
+      el.addEventListener('mousedown', press);
+      el.addEventListener('mouseup', release);
+      el.addEventListener('mouseleave', release);
     });
 
-    // Gamepad API notifications
-    window.addEventListener('gamepadconnected', (e) => {
-      $('gamepad-status').textContent = `Gamepad connected: ${e.gamepad.id}`;
-    });
-    window.addEventListener('gamepaddisconnected', () => {
-      $('gamepad-status').textContent = 'Gamepad: Plug in a USB/Bluetooth controller & press any button.';
-    });
+    // Gamepad API notifications (supports P1 & P2 local multiplayer)
+    const updatePadBanner = () => {
+      const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+      if (pads.length === 0) {
+        $('gamepad-status').textContent = 'GAMEPAD: PLUG IN USB / BLUETOOTH PAD & PRESS A BUTTON.';
+      } else {
+        $('gamepad-status').textContent = pads
+          .slice(0, 2)
+          .map((p, idx) => `P${idx + 1}: ${p.id.slice(0, 32)}`)
+          .join(' • ');
+      }
+    };
+    window.addEventListener('gamepadconnected', updatePadBanner);
+    window.addEventListener('gamepaddisconnected', updatePadBanner);
   }
 
-  pollGamepad() {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const pad = pads && Array.from(pads).find(Boolean);
-    if (!pad) return;
-
+  readPadMask(pad) {
+    if (!pad) return 0;
     const btn = (idx) => Boolean(pad.buttons[idx]?.pressed);
     const axX = pad.axes[0] || 0;
     const axY = pad.axes[1] || 0;
+    let mask = 0;
+    if (btn(0) || btn(1)) mask |= (1 << Button.A);
+    if (btn(2) || btn(3)) mask |= (1 << Button.B);
+    if (btn(8)) mask |= (1 << Button.SELECT);
+    if (btn(9)) mask |= (1 << Button.START);
+    if (btn(12) || axY < -0.5) mask |= (1 << Button.UP);
+    if (btn(13) || axY > 0.5) mask |= (1 << Button.DOWN);
+    if (btn(14) || axX < -0.5) mask |= (1 << Button.LEFT);
+    if (btn(15) || axX > 0.5) mask |= (1 << Button.RIGHT);
+    return mask;
+  }
 
-    this.nes.setControllerButton(1, Button.A, btn(0) || btn(1));
-    this.nes.setControllerButton(1, Button.B, btn(2) || btn(3));
-    this.nes.setControllerButton(1, Button.SELECT, btn(8));
-    this.nes.setControllerButton(1, Button.START, btn(9));
-    this.nes.setControllerButton(1, Button.UP, btn(12) || axY < -0.5);
-    this.nes.setControllerButton(1, Button.DOWN, btn(13) || axY > 0.5);
-    this.nes.setControllerButton(1, Button.LEFT, btn(14) || axX < -0.5);
-    this.nes.setControllerButton(1, Button.RIGHT, btn(15) || axX > 0.5);
+  pollGamepad() {
+    const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+    const next0 = this.readPadMask(pads[0]);
+    const next1 = this.readPadMask(pads[1]);
+    if (next0 !== this.gamepadMask[0] || next1 !== this.gamepadMask[1]) {
+      this.gamepadMask[0] = next0;
+      this.gamepadMask[1] = next1;
+      this.syncInputs();
+    }
   }
 
   async launchDemoRom() {

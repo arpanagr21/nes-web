@@ -528,6 +528,9 @@ body {
   justify-content: space-between;
   gap: 14px;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
   box-shadow:
     inset 4px 4px 0 #f4f6fa,
     inset -4px -4px 0 #8a8f9b,
@@ -542,6 +545,7 @@ body {
   display: grid;
   grid-template-columns: repeat(3, 36px);
   grid-template-rows: repeat(3, 36px);
+  touch-action: none;
 }
 
 .dpad .up { grid-column: 2; grid-row: 1; }
@@ -565,6 +569,7 @@ body {
   font-family: var(--font-pixel);
   font-size: 0.9rem;
   cursor: pointer;
+  touch-action: none;
   box-shadow: inset 2px 2px 0 #4a5060;
 }
 
@@ -600,6 +605,7 @@ body {
   font-size: 0.65rem;
   padding: 6px 10px;
   cursor: pointer;
+  touch-action: none;
 }
 
 .ab-btns {
@@ -630,6 +636,7 @@ body {
   font-weight: 900;
   font-size: 1rem;
   cursor: pointer;
+  touch-action: none;
   box-shadow:
     inset 3px 3px 0 var(--red-hi),
     inset -3px -3px 0 #8a1508;
@@ -1126,10 +1133,29 @@ kbd {
   }
 }
 
-/* Mobile / Narrow: Stack cleanly */
+/* Mobile / Android: Ergonomic touch layout */
 @media (max-width: 980px) {
+  .app-shell {
+    padding: 8px 10px 24px;
+    gap: 10px;
+  }
+
+  .topbar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .subtitle {
+    display: none;
+  }
+
   .workspace {
     grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .tv-bezel {
+    padding: 8px;
   }
 
   .screen-stage {
@@ -1140,5 +1166,34 @@ kbd {
     width: 100%;
     height: auto;
     aspect-ratio: 256 / 240;
+  }
+
+  .virtual-pad {
+    padding: 12px;
+    gap: 8px;
+  }
+
+  .dpad {
+    grid-template-columns: repeat(3, 42px);
+    grid-template-rows: repeat(3, 42px);
+  }
+
+  .mid-panel {
+    padding: 6px;
+  }
+
+  .mid-btns {
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px;
+  }
+
+  .ab-btns {
+    gap: 8px;
+  }
+
+  .round-btn {
+    width: 50px;
+    height: 50px;
   }
 }
