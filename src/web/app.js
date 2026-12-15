@@ -1,0 +1,745 @@
+import { NES } from '../nes/nes.js';
+import { Button } from '../nes/controller.js';
+import { NES_PALETTE } from '../nes/ppu.js';
+import { createBuiltInMazeRom } from '../nes/demo-rom.js';
+import { SmolStorage, formatBytes } from './storage.js';
+
+const SAVE_SLOTS = [1, 2, 3, 4];
+
+const KEY_MAP = {
+  KeyZ: Button.A,
+  KeyJ: Button.A,
+  KeyX: Button.B,
+  KeyK: Button.B,
+  ShiftLeft: Button.SELECT,
+  ShiftRight: Button.SELECT,
+  Enter: Button.START,
+  ArrowUp: Button.UP,
+  KeyW: Button.UP,
+  ArrowDown: Button.DOWN,
+  KeyS: Button.DOWN,
+  ArrowLeft: Button.LEFT,
+  KeyA: Button.LEFT,
+  ArrowRight: Button.RIGHT,
+  KeyD: Button.RIGHT,
+};
+
+const $ = (id) => document.getElementById(id);
+
+class AudioEngine {
+  constructor() {
+    this.ctx = null;
+    this.gainNode = null;
+    this.workletNode = null;
+    this.muted = false;
+    this.volume = 0.7;
+    this.initialized = false;
+  }
+
+  async init(nes) {
+    if (this.initialized) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
+      return;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    this.ctx = new AudioCtx();
+    nes.apu.setSampleRate(this.ctx.sampleRate);
+
+    this.gainNode = this.ctx.createGain();
+    this.gainNode.gain.value = this.muted ? 0 : this.volume;
+    this.gainNode.connect(this.ctx.destination);
+
+    try {
+      await this.ctx.audioWorklet.addModule('./src/web/audio-worklet.js');
+      this.workletNode = new AudioWorkletNode(this.ctx, 'nes-audio-processor', {
+        outputChannelCount: [2],
+      });
+      this.workletNode.connect(this.gainNode);
+    } catch {
+      // Fallback: silent / no worklet support
+      this.workletNode = null;
+    }
+
+    this.initialized = true;
+  }
+
+  pushSamples(samples) {
+    if (!this.workletNode || !samples || samples.length === 0) return;
+    this.workletNode.port.postMessage({ type: 'samples', data: samples }, [samples.buffer]);
+  }
+
+  clear() {
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'clear' });
+    }
+  }
+
+  setMuted(muted) {
+    this.muted = muted;
+    if (this.gainNode) {
+      this.gainNode.gain.value = this.muted ? 0 : this.volume;
+    }
+  }
+
+  setVolume(vol01) {
+    this.volume = Math.max(0, Math.min(1, vol01));
+    if (this.gainNode && !this.muted) {
+      this.gainNode.gain.value = this.volume;
+    }
+  }
+}
+
+class EmulatorApp {
+  constructor() {
+    this.nes = new NES();
+    this.storage = new SmolStorage();
+    this.audio = new AudioEngine();
+
+    this.canvas = $('nes-screen');
+    this.ctx = this.canvas.getContext('2d');
+    this.imageData = this.ctx.createImageData(256, 240);
+
+    this.chrCtx0 = $('chr-table-0').getContext('2d');
+    this.chrCtx1 = $('chr-table-1').getContext('2d');
+    this.chrImg0 = this.chrCtx0.createImageData(128, 128);
+    this.chrImg1 = this.chrCtx1.createImageData(128, 128);
+
+    this.running = false;
+    this.paused = false;
+    this.turbo = false;
+    this.currentRomName = '';
+    this.currentCrc = '';
+    this.inspectorOpen = false;
+    this.rafId = null;
+    this.lastFrameTime = 0;
+    this.accumulatorMs = 0;
+    this.frameCounterForSram = 0;
+    this.toastTimer = null;
+
+    this.bindUI();
+    this.refreshStorageUI();
+    this.renderSaveSlots([]);
+  }
+
+  showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  bindUI() {
+    // Tabs
+    document.querySelectorAll('.tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        tab.classList.add('active');
+        $(`tab-${tab.dataset.tab}`).classList.add('active');
+      });
+    });
+
+    // Boot / File upload
+    $('btn-play-demo').addEventListener('click', () => this.launchDemoRom());
+    $('rom-file-input').addEventListener('change', (e) => this.handleRomUpload(e.target.files[0], $('chk-save-rom').checked));
+    $('library-file-input').addEventListener('change', (e) => this.handleRomUpload(e.target.files[0], true));
+
+    // Drag and drop on TV bezel
+    const dropZone = $('drop-zone');
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('drag-over');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) this.handleRomUpload(file, $('chk-save-rom').checked);
+    });
+
+    // Transport controls
+    $('btn-pause').addEventListener('click', () => this.togglePause());
+    $('btn-reset').addEventListener('click', () => this.resetConsole());
+    $('btn-turbo').addEventListener('click', () => {
+      this.turbo = !this.turbo;
+      $('btn-turbo').textContent = this.turbo ? '2x' : '1x';
+      $('btn-turbo').classList.toggle('btn-accent', this.turbo);
+      this.showToast(this.turbo ? '2x Turbo Enabled' : 'Normal 1x Speed');
+    });
+
+    $('btn-qsave').addEventListener('click', () => this.saveToSlot(1));
+    $('btn-qload').addEventListener('click', () => this.loadFromSlot(1));
+
+    $('btn-mute').addEventListener('click', () => {
+      const next = !this.audio.muted;
+      this.audio.setMuted(next);
+      $('btn-mute').textContent = next ? 'Muted' : 'Sound On';
+    });
+
+    $('volume-slider').addEventListener('input', (e) => {
+      this.audio.setVolume(Number(e.target.value) / 100);
+    });
+
+    $('btn-pad-toggle').addEventListener('click', () => {
+      $('virtual-pad').classList.toggle('hidden');
+    });
+
+    $('btn-fullscreen').addEventListener('click', () => {
+      const target = $('screen-wrap');
+      if (!document.fullscreenElement) {
+        target.requestFullscreen?.();
+      } else {
+        document.exitFullscreen?.();
+      }
+    });
+
+    // Video options
+    $('chk-crt').addEventListener('change', (e) => {
+      $('crt-scanlines').classList.toggle('off', !e.target.checked);
+    });
+    $('chk-smooth').addEventListener('change', (e) => {
+      this.canvas.classList.toggle('smooth', e.target.checked);
+    });
+
+    // SRAM export / import
+    $('btn-export-sram').addEventListener('click', () => this.exportSram());
+    $('sram-import-input').addEventListener('change', (e) => this.importSram(e.target.files[0]));
+
+    // Clear Smol Vault
+    $('btn-clear-vault').addEventListener('click', async () => {
+      if (!confirm('Clear all saved ROMs, Save States, and Battery SRAM from your browser?')) return;
+      await this.storage.clearAll();
+      await this.refreshStorageUI();
+      if (this.currentCrc) this.renderSaveSlots([]);
+      this.showToast('Smol Vault cleared');
+    });
+
+    // Inspector
+    $('btn-inspector').addEventListener('click', () => {
+      this.inspectorOpen = !this.inspectorOpen;
+      $('inspector-panel').classList.toggle('hidden', !this.inspectorOpen);
+      if (this.inspectorOpen) this.updateInspector();
+    });
+
+    $('btn-step-inst').addEventListener('click', () => {
+      if (!this.running) return;
+      this.paused = true;
+      $('btn-pause').textContent = 'Resume';
+      this.nes.stepInstruction();
+      this.drawFrame();
+      this.updateInspector();
+      this.updateStatusDot();
+    });
+
+    $('btn-step-frame').addEventListener('click', () => {
+      if (!this.running) return;
+      this.paused = true;
+      $('btn-pause').textContent = 'Resume';
+      this.nes.stepFrame();
+      this.drawFrame();
+      this.updateInspector();
+      this.updateStatusDot();
+    });
+
+    // Keyboard input
+    window.addEventListener('keydown', (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+
+      if (e.code === 'F5') {
+        e.preventDefault();
+        if (this.running) this.saveToSlot(1);
+        return;
+      }
+      if (e.code === 'F8') {
+        e.preventDefault();
+        if (this.running) this.loadFromSlot(1);
+        return;
+      }
+      if (e.code === 'Space' && this.running) {
+        e.preventDefault();
+        this.togglePause();
+        return;
+      }
+
+      const btn = KEY_MAP[e.code];
+      if (btn !== undefined) {
+        e.preventDefault();
+        this.nes.setControllerButton(1, btn, true);
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      const btn = KEY_MAP[e.code];
+      if (btn !== undefined) {
+        e.preventDefault();
+        this.nes.setControllerButton(1, btn, false);
+      }
+    });
+
+    // Virtual Gamepad (mouse + touch)
+    document.querySelectorAll('#virtual-pad [data-btn]').forEach((el) => {
+      const btn = Button[el.dataset.btn];
+      const press = (e) => {
+        e.preventDefault();
+        el.classList.add('active');
+        this.nes.setControllerButton(1, btn, true);
+      };
+      const release = (e) => {
+        e.preventDefault();
+        el.classList.remove('active');
+        this.nes.setControllerButton(1, btn, false);
+      };
+      el.addEventListener('pointerdown', press);
+      el.addEventListener('pointerup', release);
+      el.addEventListener('pointerleave', release);
+      el.addEventListener('pointercancel', release);
+    });
+
+    // Gamepad API notifications
+    window.addEventListener('gamepadconnected', (e) => {
+      $('gamepad-status').textContent = `Gamepad connected: ${e.gamepad.id}`;
+    });
+    window.addEventListener('gamepaddisconnected', () => {
+      $('gamepad-status').textContent = 'Gamepad: Plug in a USB/Bluetooth controller & press any button.';
+    });
+  }
+
+  pollGamepad() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = pads && Array.from(pads).find(Boolean);
+    if (!pad) return;
+
+    const btn = (idx) => Boolean(pad.buttons[idx]?.pressed);
+    const axX = pad.axes[0] || 0;
+    const axY = pad.axes[1] || 0;
+
+    this.nes.setControllerButton(1, Button.A, btn(0) || btn(1));
+    this.nes.setControllerButton(1, Button.B, btn(2) || btn(3));
+    this.nes.setControllerButton(1, Button.SELECT, btn(8));
+    this.nes.setControllerButton(1, Button.START, btn(9));
+    this.nes.setControllerButton(1, Button.UP, btn(12) || axY < -0.5);
+    this.nes.setControllerButton(1, Button.DOWN, btn(13) || axY > 0.5);
+    this.nes.setControllerButton(1, Button.LEFT, btn(14) || axX < -0.5);
+    this.nes.setControllerButton(1, Button.RIGHT, btn(15) || axX > 0.5);
+  }
+
+  async launchDemoRom() {
+    const romBytes = createBuiltInMazeRom();
+    await this.startRom(romBytes, 'MOJ MAZE (Homebrew)', { saveToVault: false });
+    this.showToast('MOJ MAZE loaded! Arrows/WASD to move, A/Z to dash');
+  }
+
+  async handleRomUpload(file, saveToVault) {
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const name = file.name.replace(/\.nes$/i, '');
+      await this.startRom(bytes, name, { saveToVault });
+      this.showToast(`Loaded ${name}`);
+    } catch (err) {
+      alert(`Could not load ROM: ${err.message}`);
+    }
+  }
+
+  async startRom(romBytes, name, { saveToVault = false } = {}) {
+    await this.audio.init(this.nes);
+    this.audio.clear();
+
+    const cart = this.nes.loadROM(romBytes);
+    this.currentRomName = name;
+    this.currentCrc = cart.crc32;
+
+    // Load battery SRAM if present in IndexedDB
+    const savedSram = await this.storage.loadSram(cart.crc32);
+    if (savedSram) {
+      cart.loadSram(savedSram);
+      $('sram-status').textContent = `Loaded saved SRAM (${formatBytes(savedSram.byteLength)})`;
+    } else {
+      $('sram-status').textContent = cart.hasBattery
+        ? 'Battery SRAM active — auto-saves automatically.'
+        : 'No battery flag on ROM (you can still use Save States!).';
+    }
+
+    if (saveToVault) {
+      try {
+        await this.storage.saveRom({
+          crc32: cart.crc32,
+          name,
+          bytes: romBytes,
+          mapperName: cart.mapperName,
+        });
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    }
+
+    $('boot-overlay').classList.add('hidden');
+    $('rom-title').textContent = name;
+    $('rom-meta').textContent = `${cart.mapperName} • #${cart.crc32}`;
+    for (const id of ['btn-pause', 'btn-reset', 'btn-turbo', 'btn-qsave', 'btn-qload', 'btn-export-sram', 'btn-step-inst', 'btn-step-frame']) {
+      $(id).disabled = false;
+    }
+
+    this.running = true;
+    this.paused = false;
+    $('btn-pause').textContent = 'Pause';
+    this.updateStatusDot();
+
+    await this.refreshStorageUI();
+    await this.refreshStatesList();
+    this.startLoop();
+  }
+
+  updateStatusDot() {
+    const dot = $('status-dot');
+    dot.classList.remove('idle', 'running', 'paused');
+    if (!this.running) dot.classList.add('idle');
+    else if (this.paused) dot.classList.add('paused');
+    else dot.classList.add('running');
+  }
+
+  togglePause() {
+    if (!this.running) return;
+    this.paused = !this.paused;
+    $('btn-pause').textContent = this.paused ? 'Resume' : 'Pause';
+    if (this.paused) this.audio.clear();
+    this.updateStatusDot();
+  }
+
+  resetConsole() {
+    if (!this.running) return;
+    this.audio.clear();
+    this.nes.reset(false);
+    this.paused = false;
+    $('btn-pause').textContent = 'Pause';
+    this.updateStatusDot();
+    this.showToast('Console Reset');
+  }
+
+  startLoop() {
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.lastFrameTime = performance.now();
+    this.accumulatorMs = 0;
+
+    const STEP_MS = 1000 / 60.0988;
+
+    const tick = (now) => {
+      this.rafId = requestAnimationFrame(tick);
+      if (!this.running || this.paused) return;
+
+      this.pollGamepad();
+
+      const dt = Math.min(50, now - this.lastFrameTime);
+      this.lastFrameTime = now;
+      this.accumulatorMs += dt * (this.turbo ? 2 : 1);
+
+      let stepped = false;
+      let loops = 0;
+      while (this.accumulatorMs >= STEP_MS && loops < 4) {
+        this.nes.stepFrame();
+        const samples = this.nes.consumeAudioSamples();
+        this.audio.pushSamples(samples);
+        this.accumulatorMs -= STEP_MS;
+        stepped = true;
+        loops++;
+      }
+
+      if (stepped) {
+        this.drawFrame();
+        if (this.inspectorOpen) this.updateInspector();
+        this.frameCounterForSram++;
+        if (this.frameCounterForSram >= 120) {
+          this.frameCounterForSram = 0;
+          this.flushSramIfDirty();
+        }
+      }
+    };
+
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  drawFrame() {
+    this.imageData.data.set(this.nes.ppu.frameBuffer);
+    this.ctx.putImageData(this.imageData, 0, 0);
+  }
+
+  async flushSramIfDirty() {
+    const cart = this.nes.cartridge;
+    if (!cart || !cart.sramDirty) return;
+    cart.sramDirty = false;
+    try {
+      await this.storage.saveSram(cart.crc32, cart.exportSram());
+      $('sram-status').textContent = `Auto-saved SRAM at ${new Date().toLocaleTimeString()}`;
+      await this.refreshStorageUI();
+    } catch (err) {
+      this.showToast(err.message);
+    }
+  }
+
+  captureThumbnail() {
+    const thumb = document.createElement('canvas');
+    thumb.width = 128;
+    thumb.height = 120;
+    const tctx = thumb.getContext('2d');
+    tctx.imageSmoothingEnabled = false;
+    tctx.drawImage(this.canvas, 0, 0, 128, 120);
+    return thumb.toDataURL('image/png');
+  }
+
+  async saveToSlot(slot) {
+    if (!this.running || !this.currentCrc) return;
+    try {
+      const state = this.nes.saveState();
+      const thumb = this.captureThumbnail();
+      await this.storage.saveState(this.currentCrc, slot, state, thumb);
+      await this.refreshStatesList();
+      await this.refreshStorageUI();
+      this.showToast(`Saved State to Slot ${slot}`);
+    } catch (err) {
+      this.showToast(err.message);
+    }
+  }
+
+  async loadFromSlot(slot) {
+    if (!this.running || !this.currentCrc) return;
+    try {
+      const rec = await this.storage.loadState(this.currentCrc, slot);
+      if (!rec) {
+        this.showToast(`Slot ${slot} is empty`);
+        return;
+      }
+      this.audio.clear();
+      this.nes.loadState(rec.state);
+      this.drawFrame();
+      if (this.inspectorOpen) this.updateInspector();
+      this.showToast(`Loaded Slot ${slot}`);
+    } catch (err) {
+      this.showToast(`Load failed: ${err.message}`);
+    }
+  }
+
+  async deleteSlot(slot) {
+    if (!this.currentCrc) return;
+    await this.storage.deleteState(this.currentCrc, slot);
+    await this.refreshStatesList();
+    await this.refreshStorageUI();
+    this.showToast(`Cleared Slot ${slot}`);
+  }
+
+  async refreshStatesList() {
+    if (!this.currentCrc) {
+      this.renderSaveSlots([]);
+      return;
+    }
+    const list = await this.storage.listStatesForRom(this.currentCrc);
+    this.renderSaveSlots(list);
+  }
+
+  renderSaveSlots(savedList) {
+    const bySlot = new Map(savedList.map((s) => [s.slot, s]));
+    const container = $('slots-grid');
+    container.innerHTML = '';
+
+    for (const slot of SAVE_SLOTS) {
+      const rec = bySlot.get(slot);
+      const card = document.createElement('div');
+      card.className = 'slot-card';
+
+      const thumbDiv = document.createElement('div');
+      thumbDiv.className = 'slot-thumb';
+      if (rec && rec.thumbnail) {
+        const img = document.createElement('img');
+        img.src = rec.thumbnail;
+        thumbDiv.appendChild(img);
+      } else {
+        thumbDiv.textContent = 'Empty';
+      }
+
+      const info = document.createElement('div');
+      info.className = 'slot-info';
+
+      const title = document.createElement('h4');
+      title.textContent = slot === 1 ? `Slot ${slot} (Quick)` : `Slot ${slot}`;
+
+      const meta = document.createElement('div');
+      meta.className = 'slot-meta';
+      meta.textContent = rec
+        ? `${new Date(rec.savedAt).toLocaleTimeString()} • ${formatBytes(rec.sizeBytes)}`
+        : 'No save stored';
+
+      const actions = document.createElement('div');
+      actions.className = 'slot-actions';
+
+      const btnSave = document.createElement('button');
+      btnSave.className = 'btn btn-sm btn-primary';
+      btnSave.textContent = 'Save';
+      btnSave.disabled = !this.running;
+      btnSave.addEventListener('click', () => this.saveToSlot(slot));
+
+      const btnLoad = document.createElement('button');
+      btnLoad.className = 'btn btn-sm btn-secondary';
+      btnLoad.textContent = 'Load';
+      btnLoad.disabled = !this.running || !rec;
+      btnLoad.addEventListener('click', () => this.loadFromSlot(slot));
+
+      const btnDel = document.createElement('button');
+      btnDel.className = 'btn btn-sm btn-ghost';
+      btnDel.textContent = 'Del';
+      btnDel.disabled = !rec;
+      btnDel.addEventListener('click', () => this.deleteSlot(slot));
+
+      actions.append(btnSave, btnLoad, btnDel);
+      info.append(title, meta, actions);
+      card.append(thumbDiv, info);
+      container.appendChild(card);
+    }
+  }
+
+  async refreshStorageUI() {
+    const [stats, roms] = await Promise.all([
+      this.storage.getUsageStats(),
+      this.storage.listRoms(),
+    ]);
+
+    $('storage-text').textContent = `${formatBytes(stats.totalBytes)} / ${formatBytes(stats.limitBytes)}`;
+    $('storage-fill').style.width = `${stats.percent}%`;
+
+    $('vault-breakdown').textContent =
+      `Used ${formatBytes(stats.totalBytes)} (${stats.percent}%): ` +
+      `ROMs ${formatBytes(stats.romBytes)} • States ${formatBytes(stats.stateBytes)} • SRAM ${formatBytes(stats.sramBytes)}`;
+
+    const romList = $('rom-list');
+    romList.innerHTML = '';
+
+    if (roms.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = 'No ROMs saved in Smol Vault yet. Upload a .nes file above or play the built-in MOJ MAZE!';
+      romList.appendChild(empty);
+      return;
+    }
+
+    for (const rom of roms) {
+      const row = document.createElement('div');
+      row.className = 'rom-item';
+
+      const left = document.createElement('div');
+      const name = document.createElement('div');
+      name.className = 'rom-item-name';
+      name.textContent = rom.name;
+      const meta = document.createElement('div');
+      meta.className = 'rom-item-meta';
+      meta.textContent = `${rom.mapperName} • ${formatBytes(rom.size)} • #${rom.crc32}`;
+      left.append(name, meta);
+
+      const right = document.createElement('div');
+      right.className = 'rom-item-actions';
+
+      const playBtn = document.createElement('button');
+      playBtn.className = 'btn btn-sm btn-primary';
+      playBtn.textContent = 'Play';
+      playBtn.addEventListener('click', () => this.startRom(rom.bytes, rom.name, { saveToVault: false }));
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn btn-sm btn-danger';
+      delBtn.textContent = 'Del';
+      delBtn.addEventListener('click', async () => {
+        await this.storage.deleteRom(rom.crc32);
+        await this.refreshStorageUI();
+        this.showToast(`Removed ${rom.name} from vault`);
+      });
+
+      right.append(playBtn, delBtn);
+      row.append(left, right);
+      romList.appendChild(row);
+    }
+  }
+
+  exportSram() {
+    if (!this.nes.cartridge) return;
+    const data = this.nes.cartridge.exportSram();
+    const blob = new Blob([data], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${this.currentRomName || 'game'}.sav`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async importSram(file) {
+    if (!file || !this.nes.cartridge) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    this.nes.cartridge.loadSram(buf);
+    await this.storage.saveSram(this.nes.cartridge.crc32, this.nes.cartridge.exportSram());
+    await this.refreshStorageUI();
+    this.showToast('Imported .sav into cartridge SRAM');
+  }
+
+  updateInspector() {
+    const cpu = this.nes.cpu;
+    const ppu = this.nes.ppu;
+    const hex2 = (n) => `$${(n & 0xff).toString(16).toUpperCase().padStart(2, '0')}`;
+    const hex4 = (n) => `$${(n & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`;
+
+    $('reg-pc').textContent = hex4(cpu.pc);
+    $('reg-a').textContent = hex2(cpu.a);
+    $('reg-x').textContent = hex2(cpu.x);
+    $('reg-y').textContent = hex2(cpu.y);
+    $('reg-sp').textContent = hex2(cpu.sp);
+    $('reg-cyc').textContent = cpu.cycles.toLocaleString();
+
+    const flags = [
+      ['N', 0x80],
+      ['V', 0x40],
+      ['-', 0x20],
+      ['B', 0x10],
+      ['D', 0x08],
+      ['I', 0x04],
+      ['Z', 0x02],
+      ['C', 0x01],
+    ];
+    const flagsEl = $('cpu-flags');
+    flagsEl.innerHTML = '';
+    for (const [label, mask] of flags) {
+      const chip = document.createElement('span');
+      chip.className = `flag-chip ${(cpu.p & mask) ? 'on' : ''}`;
+      chip.textContent = label;
+      flagsEl.appendChild(chip);
+    }
+
+    $('ppu-sl').textContent = ppu.scanline;
+    $('ppu-dot').textContent = ppu.cycle;
+    $('ppu-frm').textContent = ppu.frameCount;
+
+    if (this.nes.cartridge) {
+      this.chrImg0.data.set(ppu.renderPatternTable(0, 0));
+      this.chrCtx0.putImageData(this.chrImg0, 0, 0);
+      this.chrImg1.data.set(ppu.renderPatternTable(1, 4));
+      this.chrCtx1.putImageData(this.chrImg1, 0, 0);
+    }
+
+    const palEl = $('palette-swatches');
+    palEl.innerHTML = '';
+    for (let i = 0; i < 32; i++) {
+      const rgb = NES_PALETTE[ppu.paletteRam[i] & 0x3f];
+      const sw = document.createElement('div');
+      sw.className = 'swatch';
+      sw.style.background = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+      sw.title = `$${(0x3f00 + i).toString(16).toUpperCase()}: $${(ppu.paletteRam[i] & 0x3f).toString(16).toUpperCase().padStart(2, '0')}`;
+      palEl.appendChild(sw);
+    }
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  window.nesApp = new EmulatorApp();
+});
