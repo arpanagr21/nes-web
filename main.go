@@ -13,24 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arpanagr21/nes-web/internal/app"
 	"github.com/arpanagr21/nes-web/internal/install"
-	"github.com/arpanagr21/nes-web/internal/netplay"
-	"github.com/arpanagr21/nes-web/internal/web"
 )
 
 //go:embed index.html styles.css src
 var embeddedAssets embed.FS
-
-func withSecurityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
-		next.ServeHTTP(w, r)
-	})
-}
 
 func main() {
 	if err := run(); err != nil {
@@ -49,7 +37,6 @@ func run() error {
 		return install.Run(install.Options{Name: *svcName, Dir: *svcDir})
 	}
 
-	// Keep memory tightly bounded on small VPS instances unless GOMEMLIMIT is set.
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(64 << 20)
 	}
@@ -69,21 +56,15 @@ func run() error {
 		allowedOrigins = strings.Split(raw, ",")
 	}
 
-	hub := netplay.NewHub(allowedOrigins, trustProxy)
-	staticHandler := web.NewEmbeddedServer(embeddedAssets)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok"))
+	application := app.New(app.Config{
+		AllowedOrigins: allowedOrigins,
+		TrustProxy:     trustProxy,
+		Assets:         embeddedAssets,
 	})
-	mux.HandleFunc("/api/rooms", hub.HandleCreateRoom)
-	mux.HandleFunc("/ws", hub.HandleWebSocket)
-	mux.Handle("/", staticHandler)
 
 	srv := &http.Server{
 		Addr:              bindAddr + ":" + port,
-		Handler:           withSecurityHeaders(mux),
+		Handler:           application.Handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8192,

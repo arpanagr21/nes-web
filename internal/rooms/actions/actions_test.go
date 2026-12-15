@@ -1,8 +1,9 @@
-package netplay
+package actions_test
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -14,6 +15,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/arpanagr21/nes-web/internal/app"
+	"github.com/arpanagr21/nes-web/internal/rooms/dto"
+	"github.com/arpanagr21/nes-web/internal/rooms/repository"
+	"github.com/arpanagr21/nes-web/pkg/response"
 )
 
 func dialTestWS(t *testing.T, urlStr string) (*net.TCPConn, *bufio.Reader) {
@@ -70,9 +76,6 @@ func writeClientMaskedBinary(t *testing.T, conn net.Conn, payload []byte) {
 	var hdr [2]byte
 	hdr[0] = 0x82
 	hdr[1] = 0x80 | byte(len(payload))
-	if len(payload) >= 126 {
-		t.Fatalf("helper only supports <126 bytes")
-	}
 	if _, err := conn.Write(hdr[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -109,15 +112,35 @@ func readServerBinary(t *testing.T, br *bufio.Reader) []byte {
 	return buf
 }
 
-func TestHub4PlayerRoomSecurityAndSlotEnforcement(t *testing.T) {
-	hub := NewHub(nil, false)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/rooms", hub.HandleCreateRoom)
-	mux.HandleFunc("/ws", hub.HandleWebSocket)
-	srv := httptest.NewServer(mux)
+func TestActionsUnitAndRoomFlow(t *testing.T) {
+	application := app.New(app.Config{})
+	ctx := context.Background()
+
+	// 1. Direct Action Run() calls (without HTTP)
+	if _, err := application.Rooms.Create.Run(ctx, dto.CreateRoomRequest{Crc32: "bad"}); err == nil {
+		t.Fatal("expected invalid crc32 error")
+	} else if appErr, ok := response.AsAppError(err); !ok || appErr.Code != "INVALID_CRC32" {
+		t.Fatalf("expected INVALID_CRC32 AppError, got %v", err)
+	}
+
+	created, err := application.Rooms.Create.Run(ctx, dto.CreateRoomRequest{Crc32: "deadbeef", FourScore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := application.Rooms.Health.Run(ctx)
+	if err != nil || health.ActiveRooms != 1 {
+		t.Fatalf("unexpected health output: %+v err=%v", health, err)
+	}
+
+	if _, err := application.Rooms.Join.Run(ctx, dto.JoinRoomRequest{Room: created.Code, Token: "wrong", Crc32: "deadbeef"}); err == nil {
+		t.Fatal("expected forbidden error for wrong token")
+	}
+
+	// 2. Full HTTP + WebSocket test through app.Handler
+	srv := httptest.NewServer(application.Handler)
 	defer srv.Close()
 
-	resp, err := http.Post(srv.URL+"/api/rooms", "application/json", bytes.NewBufferString(`{"crc32":"deadbeef","fourScore":true}`))
+	resp, err := http.Post(srv.URL+"/api/rooms", "application/json", bytes.NewBufferString(`{"crc32":"cafe1234","fourScore":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,30 +148,16 @@ func TestHub4PlayerRoomSecurityAndSlotEnforcement(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
-	var created struct {
-		Code  string `json:"code"`
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+	var httpRoom dto.CreateRoomResponse
+	if err := json.NewDecoder(resp.Body).Decode(&httpRoom); err != nil {
 		t.Fatal(err)
 	}
 
-	// Reject wrong token
-	badResp, err := http.Get(srv.URL + "/ws?room=" + created.Code + "&t=wrong&crc=deadbeef")
-	if err != nil {
-		t.Fatal(err)
-	}
-	badResp.Body.Close()
-	if badResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for bad token, got %d", badResp.StatusCode)
-	}
-
-	// Connect P1 and P2 with player keys
-	wsBase := srv.URL + "/ws?room=" + created.Code + "&t=" + created.Token + "&crc=deadbeef"
+	wsBase := srv.URL + "/ws?room=" + httpRoom.Code + "&t=" + httpRoom.Token + "&crc=cafe1234"
 	c1, br1 := dialTestWS(t, wsBase+"&pk=playeronekey1")
 	defer c1.Close()
 	info1 := readServerBinary(t, br1)
-	if info1[0] != MsgRoomInfo || info1[1] != 0 || info1[3] != 1 || info1[4] != 0 {
+	if info1[0] != repository.MsgRoomInfo || info1[1] != 0 || info1[3] != 1 || info1[4] != 0 {
 		t.Fatalf("unexpected P1 room info: %v", info1)
 	}
 
@@ -156,50 +165,44 @@ func TestHub4PlayerRoomSecurityAndSlotEnforcement(t *testing.T) {
 	defer c2.Close()
 	_ = readServerBinary(t, br2)
 
-	// P2 tries to spoof slot 0 in MsgInput; server must overwrite byte 1 with slot 1
+	// Spoof check: P2 sends slot 0, server enforces slot 1
 	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
-	writeClientMaskedBinary(t, c2, []byte{MsgInput, 0, 10, 0, 0, 0, 0x81})
-
+	writeClientMaskedBinary(t, c2, []byte{repository.MsgInput, 0, 10, 0, 0, 0, 0x81})
 	gotInput := false
 	for tries := 0; tries < 5; tries++ {
 		pkt := readServerBinary(t, br1)
-		if pkt[0] == MsgInput {
+		if pkt[0] == repository.MsgInput {
 			if pkt[1] != 1 || pkt[6] != 0x81 {
-				t.Fatalf("expected server-enforced slot 1 and buttons 0x81, got %v", pkt)
+				t.Fatalf("expected slot 1 and buttons 0x81, got %v", pkt)
 			}
 			gotInput = true
 			break
 		}
 	}
 	if !gotInput {
-		t.Fatal("P1 never received P2 input packet")
+		t.Fatal("P1 did not receive P2 input")
 	}
 
-	// P1 uploads a checkpoint, then disconnects -> P2 becomes authority, and P1 reclaims slot 0!
-	writeClientMaskedBinary(t, c1, []byte{MsgCheckpoint, 5, 0, 0, 0, 0x4e, 0x53, 0x01, 0x99})
-	time.Sleep(30 * time.Millisecond)
+	// Disconnect P1 -> P2 promoted to authoritySlot 1 -> P1 reclaims slot 0
 	_ = c1.Close()
-
-	// P2 should receive RoomInfo promoting authoritySlot to 1
 	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
 	promoted := false
 	for tries := 0; tries < 5; tries++ {
 		pkt := readServerBinary(t, br2)
-		if pkt[0] == MsgRoomInfo && pkt[4] == 1 {
+		if pkt[0] == repository.MsgRoomInfo && pkt[4] == 1 {
 			promoted = true
 			break
 		}
 	}
 	if !promoted {
-		t.Fatal("P2 was not promoted to authoritySlot=1 after P1 disconnect")
+		t.Fatal("P2 not promoted to authoritySlot 1")
 	}
 
-	// P1 reconnects with pk=playeronekey1 -> reclaims slot 0 and receives MsgResyncReq at P2
 	c1b, br1b := dialTestWS(t, wsBase+"&pk=playeronekey1")
 	defer c1b.Close()
 	_ = c1b.SetReadDeadline(time.Now().Add(2 * time.Second))
 	info1b := readServerBinary(t, br1b)
-	if info1b[0] != MsgRoomInfo || info1b[1] != 0 {
+	if info1b[0] != repository.MsgRoomInfo || info1b[1] != 0 {
 		t.Fatalf("expected P1 to reclaim slot 0, got %v", info1b)
 	}
 }

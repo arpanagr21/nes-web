@@ -1,0 +1,506 @@
+package repository
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/arpanagr21/nes-web/pkg/ws"
+)
+
+const (
+	MaxRooms           = 250
+	MaxPlayersPerRoom  = 4
+	MaxWSFrameBytes    = 32768
+	MaxMsgsPerSec      = 240
+	SendQueueSize      = 48
+	ReadTimeout        = 25 * time.Second
+	PingInterval       = 10 * time.Second
+	SlotGracePeriod    = 25 * time.Second
+	IdleRoomExpiration = 90 * time.Second
+)
+
+const (
+	MsgInput      byte = 0x01
+	MsgHash       byte = 0x02
+	MsgStateSync  byte = 0x03
+	MsgRoomInfo   byte = 0x04
+	MsgPing       byte = 0x05
+	MsgPong       byte = 0x06
+	MsgFourScore  byte = 0x07
+	MsgReset      byte = 0x08
+	MsgResyncReq  byte = 0x09
+	MsgCheckpoint byte = 0x0A
+)
+
+const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+var (
+	ErrRoomLimit    = errors.New("server room limit reached")
+	ErrRoomNotFound = errors.New("room not found")
+	ErrBadToken     = errors.New("invalid room token")
+	ErrCrcMismatch  = errors.New("rom crc32 mismatch")
+)
+
+type Client struct {
+	store     *RoomStore
+	room      *Room
+	slot      int
+	playerKey string
+	ws        *ws.Conn
+	send      chan []byte
+	closeOnce sync.Once
+}
+
+func (c *Client) enqueue(msg []byte) bool {
+	select {
+	case c.send <- msg:
+		return true
+	default:
+		c.close()
+		return false
+	}
+}
+
+func (c *Client) close() {
+	c.closeOnce.Do(func() {
+		_ = c.ws.Close()
+		close(c.send)
+	})
+}
+
+type Room struct {
+	mu            sync.Mutex
+	Code          string
+	Token         string
+	Crc32         string
+	FourScore     bool
+	CreatedAt     time.Time
+	LastActiveAt  time.Time
+	AuthoritySlot int
+	players       [MaxPlayersPerRoom]*Client
+	reservedKeys  [MaxPlayersPerRoom]string
+	reservedUntil [MaxPlayersPerRoom]time.Time
+	checkpoint    []byte
+}
+
+func (r *Room) playerMaskLocked() byte {
+	var mask byte
+	for i := 0; i < MaxPlayersPerRoom; i++ {
+		if r.players[i] != nil {
+			mask |= 1 << i
+		}
+	}
+	return mask
+}
+
+func (r *Room) updateAuthorityLocked() {
+	for i := 0; i < MaxPlayersPerRoom; i++ {
+		if r.players[i] != nil {
+			r.AuthoritySlot = i
+			return
+		}
+	}
+	r.AuthoritySlot = 0
+}
+
+func (r *Room) broadcastRoomInfoLocked() {
+	mask := r.playerMaskLocked()
+	var fs byte
+	if r.FourScore {
+		fs = 1
+	}
+	auth := byte(r.AuthoritySlot)
+	for i := 0; i < MaxPlayersPerRoom; i++ {
+		cl := r.players[i]
+		if cl == nil {
+			continue
+		}
+		cl.enqueue([]byte{MsgRoomInfo, byte(i), mask, fs, auth})
+	}
+}
+
+type RoomStore struct {
+	mu    sync.RWMutex
+	rooms map[string]*Room
+}
+
+func NewRoomStore() *RoomStore {
+	s := &RoomStore{
+		rooms: make(map[string]*Room),
+	}
+	go s.reapIdleRooms()
+	return s
+}
+
+func (s *RoomStore) Count() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.rooms)
+}
+
+func (s *RoomStore) Create(crc string, fourScore bool) (*Room, error) {
+	token, err := randomTokenHex(16)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.rooms) >= MaxRooms {
+		return nil, ErrRoomLimit
+	}
+
+	var code string
+	for tries := 0; tries < 8; tries++ {
+		candidate, err := randomCode(4)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := s.rooms[candidate]; !exists {
+			code = candidate
+			break
+		}
+	}
+	if code == "" {
+		return nil, ErrRoomLimit
+	}
+
+	room := &Room{
+		Code:         code,
+		Token:        token,
+		Crc32:        crc,
+		FourScore:    fourScore,
+		CreatedAt:    now,
+		LastActiveAt: now,
+	}
+	s.rooms[code] = room
+	return room, nil
+}
+
+func (s *RoomStore) ValidateJoin(code, token, crc string) (*Room, error) {
+	s.mu.RLock()
+	room, exists := s.rooms[strings.ToUpper(strings.TrimSpace(code))]
+	s.mu.RUnlock()
+	if !exists {
+		return nil, ErrRoomNotFound
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
+		return nil, ErrBadToken
+	}
+	if crc != "" && crc != room.Crc32 {
+		return nil, ErrCrcMismatch
+	}
+	return room, nil
+}
+
+func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey string) {
+	playerKey := sanitizePlayerKey(rawPlayerKey)
+	client := &Client{
+		store:     s,
+		room:      room,
+		playerKey: playerKey,
+		ws:        conn,
+		send:      make(chan []byte, SendQueueSize),
+	}
+
+	now := time.Now()
+	var staleOld *Client
+	var authClient *Client
+	var escrowCheckpoint []byte
+
+	room.mu.Lock()
+	assigned := -1
+	if playerKey != "" {
+		for i := 0; i < MaxPlayersPerRoom; i++ {
+			if room.reservedKeys[i] == playerKey && (room.players[i] != nil || now.Before(room.reservedUntil[i])) {
+				assigned = i
+				if room.players[i] != nil {
+					staleOld = room.players[i]
+				}
+				break
+			}
+		}
+	}
+	if assigned == -1 {
+		for i := 0; i < MaxPlayersPerRoom; i++ {
+			if room.players[i] == nil && (room.reservedKeys[i] == "" || now.After(room.reservedUntil[i])) {
+				assigned = i
+				break
+			}
+		}
+	}
+	if assigned == -1 {
+		room.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+
+	client.slot = assigned
+	room.players[assigned] = client
+	if playerKey != "" {
+		room.reservedKeys[assigned] = playerKey
+		room.reservedUntil[assigned] = now.Add(SlotGracePeriod)
+	}
+	room.LastActiveAt = now
+	room.updateAuthorityLocked()
+	room.broadcastRoomInfoLocked()
+
+	if room.AuthoritySlot != assigned && room.players[room.AuthoritySlot] != nil {
+		authClient = room.players[room.AuthoritySlot]
+	} else if len(room.checkpoint) > 0 {
+		escrowCheckpoint = make([]byte, len(room.checkpoint))
+		copy(escrowCheckpoint, room.checkpoint)
+	}
+	room.mu.Unlock()
+
+	if staleOld != nil {
+		staleOld.close()
+	}
+	if authClient != nil {
+		authClient.enqueue([]byte{MsgResyncReq})
+	} else if len(escrowCheckpoint) > 0 {
+		client.enqueue(escrowCheckpoint)
+	}
+
+	go client.writePump()
+	client.readPump()
+}
+
+func (s *RoomStore) reapIdleRooms() {
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		s.mu.Lock()
+		for code, room := range s.rooms {
+			room.mu.Lock()
+			empty := room.playerMaskLocked() == 0
+			stale := empty && now.Sub(room.LastActiveAt) > IdleRoomExpiration
+			room.mu.Unlock()
+			if stale {
+				delete(s.rooms, code)
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (c *Client) writePump() {
+	ticker := time.NewTicker(PingInterval)
+	defer func() {
+		ticker.Stop()
+		c.close()
+	}()
+	for {
+		select {
+		case msg, ok := <-c.send:
+			if !ok {
+				return
+			}
+			if err := c.ws.WriteBinary(msg); err != nil {
+				return
+			}
+		case <-ticker.C:
+			if err := c.ws.WritePing(); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (c *Client) readPump() {
+	defer func() {
+		c.remove()
+		c.close()
+	}()
+
+	secStart := time.Now()
+	msgCount := 0
+
+	for {
+		msg, err := c.ws.ReadBinary(MaxWSFrameBytes, ReadTimeout)
+		if err != nil {
+			return
+		}
+		now := time.Now()
+		if now.Sub(secStart) >= time.Second {
+			secStart = now
+			msgCount = 0
+		}
+		msgCount++
+		if msgCount > MaxMsgsPerSec {
+			return
+		}
+		if len(msg) > 0 {
+			c.handleMessage(msg)
+		}
+	}
+}
+
+func (c *Client) handleMessage(msg []byte) {
+	switch msg[0] {
+	case MsgInput:
+		if len(msg) != 7 {
+			return
+		}
+		out := make([]byte, 7)
+		copy(out, msg)
+		out[1] = byte(c.slot)
+		c.broadcastOthers(out)
+
+	case MsgPing:
+		if len(msg) != 9 {
+			return
+		}
+		pong := make([]byte, 9)
+		copy(pong, msg)
+		pong[0] = MsgPong
+		c.enqueue(pong)
+
+	case MsgHash:
+		if len(msg) != 9 {
+			return
+		}
+		c.room.mu.Lock()
+		isAuth := c.slot == c.room.AuthoritySlot
+		c.room.mu.Unlock()
+		if isAuth {
+			c.broadcastOthers(msg)
+		}
+
+	case MsgStateSync:
+		if len(msg) < 6 || len(msg) > MaxWSFrameBytes {
+			return
+		}
+		c.room.mu.Lock()
+		isAuth := c.slot == c.room.AuthoritySlot
+		if isAuth {
+			c.room.checkpoint = append(c.room.checkpoint[:0], msg...)
+		}
+		c.room.mu.Unlock()
+		if isAuth {
+			c.broadcastOthers(msg)
+		}
+
+	case MsgCheckpoint:
+		if len(msg) < 6 || len(msg) > MaxWSFrameBytes {
+			return
+		}
+		c.room.mu.Lock()
+		if c.slot == c.room.AuthoritySlot {
+			c.room.checkpoint = append(c.room.checkpoint[:0], msg...)
+			c.room.checkpoint[0] = MsgStateSync
+			c.room.LastActiveAt = time.Now()
+		}
+		c.room.mu.Unlock()
+
+	case MsgFourScore:
+		if len(msg) != 2 {
+			return
+		}
+		c.room.mu.Lock()
+		if c.slot == c.room.AuthoritySlot {
+			c.room.FourScore = msg[1] != 0
+			c.room.broadcastRoomInfoLocked()
+		}
+		c.room.mu.Unlock()
+
+	case MsgReset:
+		if len(msg) != 1 {
+			return
+		}
+		c.room.mu.Lock()
+		isAuth := c.slot == c.room.AuthoritySlot
+		if isAuth {
+			c.room.checkpoint = nil
+		}
+		c.room.mu.Unlock()
+		if isAuth {
+			c.broadcastOthers(msg)
+		}
+
+	case MsgResyncReq:
+		if len(msg) != 1 {
+			return
+		}
+		c.room.mu.Lock()
+		auth := c.room.players[c.room.AuthoritySlot]
+		c.room.mu.Unlock()
+		if auth != nil && auth != c {
+			auth.enqueue([]byte{MsgResyncReq})
+		}
+	}
+}
+
+func (c *Client) broadcastOthers(msg []byte) {
+	c.room.mu.Lock()
+	c.room.LastActiveAt = time.Now()
+	for i := 0; i < MaxPlayersPerRoom; i++ {
+		peer := c.room.players[i]
+		if peer != nil && peer != c {
+			peer.enqueue(msg)
+		}
+	}
+	c.room.mu.Unlock()
+}
+
+func (c *Client) remove() {
+	now := time.Now()
+	c.room.mu.Lock()
+	if c.slot >= 0 && c.slot < MaxPlayersPerRoom && c.room.players[c.slot] == c {
+		c.room.players[c.slot] = nil
+		if c.playerKey != "" {
+			c.room.reservedKeys[c.slot] = c.playerKey
+			c.room.reservedUntil[c.slot] = now.Add(SlotGracePeriod)
+		}
+		c.room.LastActiveAt = now
+		c.room.updateAuthorityLocked()
+	}
+	mask := c.room.playerMaskLocked()
+	if mask != 0 {
+		c.room.broadcastRoomInfoLocked()
+	}
+	c.room.mu.Unlock()
+}
+
+func randomCode(length int) (string, error) {
+	b := make([]byte, length)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	out := make([]byte, length)
+	for i := range out {
+		out[i] = codeAlphabet[int(b[i])%len(codeAlphabet)]
+	}
+	return string(out), nil
+}
+
+func randomTokenHex(numBytes int) (string, error) {
+	b := make([]byte, numBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func sanitizePlayerKey(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) < 8 || len(s) > 64 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'
+		if !ok {
+			return ""
+		}
+	}
+	return s
+}

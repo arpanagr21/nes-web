@@ -1,4 +1,4 @@
-package netplay
+package ws
 
 import (
 	"bufio"
@@ -31,7 +31,7 @@ var (
 	ErrUnmasked      = errors.New("client websocket frame must be masked")
 )
 
-type WSConn struct {
+type Conn struct {
 	conn    net.Conn
 	br      *bufio.Reader
 	writeMu sync.Mutex
@@ -42,7 +42,6 @@ type WSConn struct {
 func CheckSameOrigin(r *http.Request, allowedOrigins map[string]struct{}) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
-		// Allow non-browser / direct tests only when explicitly absent; browsers always send Origin.
 		return true
 	}
 	u, err := url.Parse(origin)
@@ -56,7 +55,7 @@ func CheckSameOrigin(r *http.Request, allowedOrigins map[string]struct{}) bool {
 	return ok
 }
 
-func UpgradeWebSocket(w http.ResponseWriter, r *http.Request, allowedOrigins map[string]struct{}) (*WSConn, error) {
+func Upgrade(w http.ResponseWriter, r *http.Request, allowedOrigins map[string]struct{}) (*Conn, error) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return nil, errors.New("method not allowed")
@@ -107,7 +106,7 @@ func UpgradeWebSocket(w http.ResponseWriter, r *http.Request, allowedOrigins map
 		return nil, err
 	}
 
-	return &WSConn{
+	return &Conn{
 		conn: conn,
 		br:   rw.Reader,
 	}, nil
@@ -122,7 +121,7 @@ func headerContainsToken(headerVal, token string) bool {
 	return false
 }
 
-func (c *WSConn) Close() error {
+func (c *Conn) Close() error {
 	c.writeMu.Lock()
 	if !c.closed {
 		c.closed = true
@@ -132,7 +131,7 @@ func (c *WSConn) Close() error {
 	return c.conn.Close()
 }
 
-func (c *WSConn) WriteBinary(payload []byte) error {
+func (c *Conn) WriteBinary(payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.closed {
@@ -141,7 +140,7 @@ func (c *WSConn) WriteBinary(payload []byte) error {
 	return c.writeFrameLocked(opBinary, payload)
 }
 
-func (c *WSConn) WritePing() error {
+func (c *Conn) WritePing() error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.closed {
@@ -150,7 +149,7 @@ func (c *WSConn) WritePing() error {
 	return c.writeFrameLocked(opPing, nil)
 }
 
-func (c *WSConn) writeFrameLocked(opcode byte, payload []byte) error {
+func (c *Conn) writeFrameLocked(opcode byte, payload []byte) error {
 	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	n := len(payload)
 	var header [10]byte
@@ -179,7 +178,7 @@ func (c *WSConn) writeFrameLocked(opcode byte, payload []byte) error {
 }
 
 // ReadBinary reads the next binary message, enforcing maxBytes and client masking.
-func (c *WSConn) ReadBinary(maxBytes int, readTimeout time.Duration) ([]byte, error) {
+func (c *Conn) ReadBinary(maxBytes int, readTimeout time.Duration) ([]byte, error) {
 	var assembled []byte
 
 	for {
@@ -243,7 +242,6 @@ func (c *WSConn) ReadBinary(maxBytes int, readTimeout time.Duration) ([]byte, er
 		case opPong:
 			continue
 		case opText:
-			// Ignore or reject unexpected text frames cleanly
 			if fin {
 				continue
 			}

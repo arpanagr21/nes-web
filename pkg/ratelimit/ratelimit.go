@@ -1,4 +1,4 @@
-package netplay
+package ratelimit
 
 import (
 	"net"
@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/arpanagr21/nes-web/pkg/response"
 )
 
 type bucket struct {
@@ -36,7 +38,7 @@ func NewIPRateLimiter(ratePerSec, burst float64, maxEntries int) *IPRateLimiter 
 	}
 }
 
-func (l *IPRateLimiter) Allow(ip string) bool {
+func (l *IPRateLimiter) Allow(ip string) (bool, time.Duration) {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -48,7 +50,6 @@ func (l *IPRateLimiter) Allow(ip string) bool {
 				delete(l.buckets, k)
 			}
 		}
-		// Hard cap eviction if still full under active spoof flood
 		if len(l.buckets) >= l.maxEntries {
 			for k := range l.buckets {
 				delete(l.buckets, k)
@@ -66,7 +67,7 @@ func (l *IPRateLimiter) Allow(ip string) bool {
 			tokens:     l.burst - 1,
 			lastUpdate: now,
 		}
-		return true
+		return true, 0
 	}
 
 	elapsed := now.Sub(b.lastUpdate).Seconds()
@@ -77,10 +78,26 @@ func (l *IPRateLimiter) Allow(ip string) bool {
 	b.lastUpdate = now
 
 	if b.tokens < 1 {
-		return false
+		wait := time.Duration(((1 - b.tokens) / l.ratePerSec) * float64(time.Second))
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return false, wait
 	}
 	b.tokens -= 1
-	return true
+	return true, 0
+}
+
+// Middleware wraps an http.HandlerFunc with per-IP rate limiting.
+func (l *IPRateLimiter) Middleware(trustProxy bool, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := ExtractClientIP(r, trustProxy)
+		if ok, wait := l.Allow(ip); !ok {
+			response.Error(w, r, response.TooManyRequests(wait))
+			return
+		}
+		next(w, r)
+	}
 }
 
 // ExtractClientIP resolves the visitor IP without trusting spoofable headers unless trustProxy is enabled.
