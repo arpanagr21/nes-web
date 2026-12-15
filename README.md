@@ -1,4 +1,4 @@
-# MOJ MASTI NES
+# nes-web
 
 A **100% frontend, zero-dependency NES emulator** built from scratch in pure JavaScript ES Modules — with Web Audio synthesis, native IndexedDB saves, a built-in playable 6502 homebrew maze game, and a live CPU/PPU hardware inspector.
 

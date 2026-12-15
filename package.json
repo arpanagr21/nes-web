@@ -1,5 +1,5 @@
 {
-  "name": "moj-masti-nes",
+  "name": "nes-web",
   "version": "1.0.0",
   "description": "Browser-based NES emulator built from scratch with native IndexedDB saves, save states, and Web Audio APU.",
   "type": "module",
