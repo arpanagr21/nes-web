@@ -62,3 +62,35 @@ test('Built-in MOJ MAZE ROM boots, renders, plays audio, and supports save state
   const samples = nes.consumeAudioSamples();
   assert.ok(samples.length > 500, `Expected >500 audio samples per frame, got ${samples.length}`);
 });
+
+test('Four Score 4-player inputs and zero-GC binary rollback determinism', () => {
+  const nes = new NES();
+  nes.loadROM(createBuiltInMazeRom());
+  nes.setFourScore(true);
+
+  for (let i = 0; i < 8; i++) nes.stepFrame();
+
+  // Save binary state snapshot at frame 8
+  const binSnap = new Uint8Array(24576);
+  const bytesWritten = nes.saveBinaryState(binSnap);
+  assert.ok(bytesWritten > 14000 && bytesWritten < 24576);
+
+  // Move P2, P3, P4 simultaneously for 10 rendered frames
+  nes.setControllerButton(2, Button.RIGHT, true);
+  nes.setControllerButton(3, Button.DOWN, true);
+  nes.setControllerButton(4, Button.LEFT, true);
+  for (let i = 0; i < 10; i++) nes.stepFrame(true);
+
+  // Verify P2, P3, P4 moved independently in RAM ($25..$2A)
+  assert.ok(nes.bus.ram[0x25] > 36, 'Expected P2 X to move right');
+  assert.ok(nes.bus.ram[0x28] > 52, 'Expected P3 Y to move down');
+  assert.ok(nes.bus.ram[0x29] < 34, 'Expected P4 X to move left');
+
+  const expectedHash = nes.stateHash();
+
+  // Roll back to frame 8 and replay 10 frames headlessly (renderOutput = false)
+  nes.loadBinaryState(binSnap);
+  for (let i = 0; i < 10; i++) nes.stepFrame(false);
+
+  assert.equal(nes.stateHash(), expectedHash, 'Headless rollback replay must match rendered run bit-for-bit');
+});

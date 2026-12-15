@@ -390,6 +390,26 @@ export function createBuiltInMazeRom() {
   const ZP_ROW = 0x13;
   const ZP_COL = 0x14;
   const ZP_GRID_IDX = 0x15;
+  const ZP_CUR_PAD = 0x16;
+  const ZP_CUR_X = 0x17;
+  const ZP_CUR_Y = 0x18;
+  const ZP_LEVEL_WON = 0x19;
+
+  // Players 2..4 + Four Score detection
+  const ZP_PAD2 = 0x20;
+  const ZP_PAD3 = 0x21;
+  const ZP_PAD4 = 0x22;
+  const ZP_SIG1 = 0x23;
+  const ZP_SIG2 = 0x24;
+  const ZP_PX2 = 0x25;
+  const ZP_PY2 = 0x26;
+  const ZP_PX3 = 0x27;
+  const ZP_PY3 = 0x28;
+  const ZP_PX4 = 0x29;
+  const ZP_PY4 = 0x2a;
+  const ZP_ACT2 = 0x2b;
+  const ZP_ACT3 = 0x2c;
+  const ZP_ACT4 = 0x2d;
 
   const GRID_RAM = 0x0300;
   const OAM_BUF = 0x0200;
@@ -480,132 +500,83 @@ export function createBuiltInMazeRom() {
   a.jmp('main_loop');
   a.label('no_restart');
 
-  // Speed = 2 if A held, else 1
-  a.ldxImm(0x01);
+  // Reset win flag & step P1
+  a.ldaImm(0x00);
+  a.staZp(ZP_LEVEL_WON);
+
   a.ldaZp(ZP_PAD);
-  a.andImm(0x01);
-  a.beq('speed_ok');
-  a.ldxImm(0x02);
-  a.label('speed_ok');
-  a.stxZp(ZP_TMP2);
-
-  a.label('move_step');
-  // Right
-  a.ldaZp(ZP_PAD);
-  a.andImm(0x80);
-  a.beq('chk_left');
+  a.staZp(ZP_CUR_PAD);
   a.ldaZp(ZP_PX);
-  a.clc();
-  a.adcImm(0x01);
-  a.ldyZp(ZP_PY);
-  a.jsr('can_move');
-  a.beq('chk_left');
-  a.incZp(ZP_PX);
-
-  a.label('chk_left');
-  a.ldaZp(ZP_PAD);
-  a.andImm(0x40);
-  a.beq('chk_down');
-  a.ldaZp(ZP_PX);
-  a.sec();
-  a.sbcImm(0x01);
-  a.ldyZp(ZP_PY);
-  a.jsr('can_move');
-  a.beq('chk_down');
-  a.decZp(ZP_PX);
-
-  a.label('chk_down');
-  a.ldaZp(ZP_PAD);
-  a.andImm(0x20);
-  a.beq('chk_up');
-  a.ldaZp(ZP_PX);
-  a.ldyZp(ZP_PY);
-  a.iny();
-  a.jsr('can_move');
-  a.beq('chk_up');
-  a.incZp(ZP_PY);
-
-  a.label('chk_up');
-  a.ldaZp(ZP_PAD);
-  a.andImm(0x10);
-  a.beq('step_done');
-  a.ldaZp(ZP_PX);
-  a.ldyZp(ZP_PY);
-  a.dey();
-  a.jsr('can_move');
-  a.beq('step_done');
-  a.decZp(ZP_PY);
-
-  a.label('step_done');
-  a.decZp(ZP_TMP2);
-  a.bne('move_step');
-
-  // Check cell at player center (px+4, py+4)
-  a.ldaZp(ZP_PX);
-  a.clc();
-  a.adcImm(0x04);
-  a.lsrA();
-  a.lsrA();
-  a.lsrA();
-  a.lsrA();
-  a.staZp(ZP_TMP0);
-
+  a.staZp(ZP_CUR_X);
   a.ldaZp(ZP_PY);
-  a.sec();
-  a.sbcImm(32);
-  a.clc();
-  a.adcImm(0x04);
-  a.lsrA();
-  a.lsrA();
-  a.lsrA();
-  a.lsrA();
-  a.aslA();
-  a.aslA();
-  a.aslA();
-  a.aslA();
-  a.oraZp(ZP_TMP0);
-  a.tax();
-  a.ldaAbsX(GRID_RAM);
-  a.cmpImm(0x02);
-  a.bne('check_exit');
+  a.staZp(ZP_CUR_Y);
+  a.jsr('step_cur_player');
+  a.ldaZp(ZP_CUR_X);
+  a.staZp(ZP_PX);
+  a.ldaZp(ZP_CUR_Y);
+  a.staZp(ZP_PY);
+  a.ldaZp(ZP_LEVEL_WON);
+  a.beq('chk_p2');
+  a.jsr('load_level');
+  a.jmp('main_loop');
 
-  // Gem collected!
-  a.ldaImm(0x00);
-  a.staAbsX(GRID_RAM);
-  a.stxZp(ZP_DIRTY_IDX);
-  a.ldaImm(0x01);
-  a.staZp(ZP_DIRTY);
-  a.decZp(ZP_GEMS);
-  a.incZp(ZP_SCORE);
-  a.ldaImm(0x98);
-  a.staAbs(0x4000);
-  a.ldaImm(0x00);
-  a.staAbs(0x4001);
-  a.ldaImm(0x52);
-  a.staAbs(0x4002);
-  a.ldaImm(0x18);
-  a.staAbs(0x4003);
-  a.jmp('after_tile');
+  // Step P2 if active
+  a.label('chk_p2');
+  a.ldaZp(ZP_ACT2);
+  a.beq('chk_p3');
+  a.ldaZp(ZP_PAD2);
+  a.staZp(ZP_CUR_PAD);
+  a.ldaZp(ZP_PX2);
+  a.staZp(ZP_CUR_X);
+  a.ldaZp(ZP_PY2);
+  a.staZp(ZP_CUR_Y);
+  a.jsr('step_cur_player');
+  a.ldaZp(ZP_CUR_X);
+  a.staZp(ZP_PX2);
+  a.ldaZp(ZP_CUR_Y);
+  a.staZp(ZP_PY2);
+  a.ldaZp(ZP_LEVEL_WON);
+  a.beq('chk_p3');
+  a.jsr('load_level');
+  a.jmp('main_loop');
 
-  a.label('check_exit');
-  a.cmpImm(0x03);
-  a.bne('after_tile');
-  a.ldaZp(ZP_GEMS);
-  a.bne('after_tile');
-  // Level complete fanfare + next level
-  a.ldaImm(0x9f);
-  a.staAbs(0x4000);
-  a.ldaImm(0x8a);
-  a.staAbs(0x4002);
-  a.ldaImm(0x28);
-  a.staAbs(0x4003);
-  a.incZp(ZP_LEVEL);
-  a.ldaZp(ZP_LEVEL);
-  a.cmpImm(0x03);
-  a.bcc('lvl_ok');
-  a.ldaImm(0x00);
-  a.staZp(ZP_LEVEL);
-  a.label('lvl_ok');
+  // Step P3 if active
+  a.label('chk_p3');
+  a.ldaZp(ZP_ACT3);
+  a.beq('chk_p4');
+  a.ldaZp(ZP_PAD3);
+  a.staZp(ZP_CUR_PAD);
+  a.ldaZp(ZP_PX3);
+  a.staZp(ZP_CUR_X);
+  a.ldaZp(ZP_PY3);
+  a.staZp(ZP_CUR_Y);
+  a.jsr('step_cur_player');
+  a.ldaZp(ZP_CUR_X);
+  a.staZp(ZP_PX3);
+  a.ldaZp(ZP_CUR_Y);
+  a.staZp(ZP_PY3);
+  a.ldaZp(ZP_LEVEL_WON);
+  a.beq('chk_p4');
+  a.jsr('load_level');
+  a.jmp('main_loop');
+
+  // Step P4 if active
+  a.label('chk_p4');
+  a.ldaZp(ZP_ACT4);
+  a.beq('after_tile');
+  a.ldaZp(ZP_PAD4);
+  a.staZp(ZP_CUR_PAD);
+  a.ldaZp(ZP_PX4);
+  a.staZp(ZP_CUR_X);
+  a.ldaZp(ZP_PY4);
+  a.staZp(ZP_CUR_Y);
+  a.jsr('step_cur_player');
+  a.ldaZp(ZP_CUR_X);
+  a.staZp(ZP_PX4);
+  a.ldaZp(ZP_CUR_Y);
+  a.staZp(ZP_PY4);
+  a.ldaZp(ZP_LEVEL_WON);
+  a.beq('after_tile');
   a.jsr('load_level');
   a.jmp('main_loop');
 
@@ -629,43 +600,7 @@ export function createBuiltInMazeRom() {
   a.staZp(ZP_EDIR);
   a.label('enemy_done');
 
-  // Player-enemy collision
-  a.ldaZp(ZP_PX);
-  a.sec();
-  a.sbcZp(ZP_EX);
-  a.bpl('dx_pos');
-  a.eorImm(0xff);
-  a.clc();
-  a.adcImm(0x01);
-  a.label('dx_pos');
-  a.cmpImm(0x07);
-  a.bcs('no_hit');
-
-  a.ldaZp(ZP_PY);
-  a.sec();
-  a.sbcZp(ZP_EY);
-  a.bpl('dy_pos');
-  a.eorImm(0xff);
-  a.clc();
-  a.adcImm(0x01);
-  a.label('dy_pos');
-  a.cmpImm(0x07);
-  a.bcs('no_hit');
-
-  // Bonk! Reset player to start + Noise SFX
-  a.ldaImm(20);
-  a.staZp(ZP_PX);
-  a.ldaImm(52);
-  a.staZp(ZP_PY);
-  a.ldaImm(0x1f);
-  a.staAbs(0x400c);
-  a.ldaImm(0x0a);
-  a.staAbs(0x400e);
-  a.ldaImm(0x18);
-  a.staAbs(0x400f);
-  a.label('no_hit');
-
-  // Write OAM sprites
+  // Write OAM sprites: 0=P1, 1=Enemy, 2=P2, 3=P3, 4=P4
   a.ldaZp(ZP_PY);
   a.staAbs(OAM_BUF + 0);
   a.ldaImm(0x04);
@@ -684,7 +619,226 @@ export function createBuiltInMazeRom() {
   a.ldaZp(ZP_EX);
   a.staAbs(OAM_BUF + 7);
 
+  // P2 sprite (if active)
+  a.ldaZp(ZP_ACT2);
+  a.beq('hide_p2');
+  a.ldaZp(ZP_PY2);
+  a.staAbs(OAM_BUF + 8);
+  a.ldaImm(0x04);
+  a.staAbs(OAM_BUF + 9);
+  a.ldaImm(0x03);
+  a.staAbs(OAM_BUF + 10);
+  a.ldaZp(ZP_PX2);
+  a.staAbs(OAM_BUF + 11);
+  a.jmp('oam_p3');
+  a.label('hide_p2');
+  a.ldaImm(0xfe);
+  a.staAbs(OAM_BUF + 8);
+
+  // P3 sprite
+  a.label('oam_p3');
+  a.ldaZp(ZP_ACT3);
+  a.beq('hide_p3');
+  a.ldaZp(ZP_PY3);
+  a.staAbs(OAM_BUF + 12);
+  a.ldaImm(0x04);
+  a.staAbs(OAM_BUF + 13);
+  a.ldaImm(0x02);
+  a.staAbs(OAM_BUF + 14);
+  a.ldaZp(ZP_PX3);
+  a.staAbs(OAM_BUF + 15);
+  a.jmp('oam_p4');
+  a.label('hide_p3');
+  a.ldaImm(0xfe);
+  a.staAbs(OAM_BUF + 12);
+
+  // P4 sprite
+  a.label('oam_p4');
+  a.ldaZp(ZP_ACT4);
+  a.beq('hide_p4');
+  a.ldaZp(ZP_PY4);
+  a.staAbs(OAM_BUF + 16);
+  a.ldaImm(0x04);
+  a.staAbs(OAM_BUF + 17);
+  a.ldaImm(0x01);
+  a.staAbs(OAM_BUF + 18);
+  a.ldaZp(ZP_PX4);
+  a.staAbs(OAM_BUF + 19);
+  a.jmp('oam_done');
+  a.label('hide_p4');
+  a.ldaImm(0xfe);
+  a.staAbs(OAM_BUF + 16);
+
+  a.label('oam_done');
   a.jmp('main_loop');
+
+  // --- Subroutine: step_cur_player ---
+  a.label('step_cur_player');
+  a.ldxImm(0x01);
+  a.ldaZp(ZP_CUR_PAD);
+  a.andImm(0x01);
+  a.beq('speed_ok');
+  a.ldxImm(0x02);
+  a.label('speed_ok');
+  a.stxZp(ZP_TMP2);
+
+  a.label('move_step');
+  a.ldaZp(ZP_CUR_PAD);
+  a.andImm(0x80);
+  a.beq('chk_left');
+  a.ldaZp(ZP_CUR_X);
+  a.clc();
+  a.adcImm(0x01);
+  a.ldyZp(ZP_CUR_Y);
+  a.jsr('can_move');
+  a.beq('chk_left');
+  a.incZp(ZP_CUR_X);
+
+  a.label('chk_left');
+  a.ldaZp(ZP_CUR_PAD);
+  a.andImm(0x40);
+  a.beq('chk_down');
+  a.ldaZp(ZP_CUR_X);
+  a.sec();
+  a.sbcImm(0x01);
+  a.ldyZp(ZP_CUR_Y);
+  a.jsr('can_move');
+  a.beq('chk_down');
+  a.decZp(ZP_CUR_X);
+
+  a.label('chk_down');
+  a.ldaZp(ZP_CUR_PAD);
+  a.andImm(0x20);
+  a.beq('chk_up');
+  a.ldaZp(ZP_CUR_X);
+  a.ldyZp(ZP_CUR_Y);
+  a.iny();
+  a.jsr('can_move');
+  a.beq('chk_up');
+  a.incZp(ZP_CUR_Y);
+
+  a.label('chk_up');
+  a.ldaZp(ZP_CUR_PAD);
+  a.andImm(0x10);
+  a.beq('step_done');
+  a.ldaZp(ZP_CUR_X);
+  a.ldyZp(ZP_CUR_Y);
+  a.dey();
+  a.jsr('can_move');
+  a.beq('step_done');
+  a.decZp(ZP_CUR_Y);
+
+  a.label('step_done');
+  a.decZp(ZP_TMP2);
+  a.bne('move_step');
+
+  // Check cell at player center
+  a.ldaZp(ZP_CUR_X);
+  a.clc();
+  a.adcImm(0x04);
+  a.lsrA();
+  a.lsrA();
+  a.lsrA();
+  a.lsrA();
+  a.staZp(ZP_TMP0);
+
+  a.ldaZp(ZP_CUR_Y);
+  a.sec();
+  a.sbcImm(32);
+  a.clc();
+  a.adcImm(0x04);
+  a.lsrA();
+  a.lsrA();
+  a.lsrA();
+  a.lsrA();
+  a.aslA();
+  a.aslA();
+  a.aslA();
+  a.aslA();
+  a.oraZp(ZP_TMP0);
+  a.tax();
+  a.ldaAbsX(GRID_RAM);
+  a.cmpImm(0x02);
+  a.bne('check_exit');
+
+  // Only queue 1 gem nametable clear per frame
+  a.ldaZp(ZP_DIRTY);
+  a.bne('check_enemy_hit');
+
+  a.ldaImm(0x00);
+  a.staAbsX(GRID_RAM);
+  a.stxZp(ZP_DIRTY_IDX);
+  a.ldaImm(0x01);
+  a.staZp(ZP_DIRTY);
+  a.decZp(ZP_GEMS);
+  a.incZp(ZP_SCORE);
+  a.ldaImm(0x98);
+  a.staAbs(0x4000);
+  a.ldaImm(0x00);
+  a.staAbs(0x4001);
+  a.ldaImm(0x52);
+  a.staAbs(0x4002);
+  a.ldaImm(0x18);
+  a.staAbs(0x4003);
+  a.jmp('check_enemy_hit');
+
+  a.label('check_exit');
+  a.cmpImm(0x03);
+  a.bne('check_enemy_hit');
+  a.ldaZp(ZP_GEMS);
+  a.bne('check_enemy_hit');
+  a.ldaImm(0x9f);
+  a.staAbs(0x4000);
+  a.ldaImm(0x8a);
+  a.staAbs(0x4002);
+  a.ldaImm(0x28);
+  a.staAbs(0x4003);
+  a.incZp(ZP_LEVEL);
+  a.ldaZp(ZP_LEVEL);
+  a.cmpImm(0x03);
+  a.bcc('lvl_ok');
+  a.ldaImm(0x00);
+  a.staZp(ZP_LEVEL);
+  a.label('lvl_ok');
+  a.ldaImm(0x01);
+  a.staZp(ZP_LEVEL_WON);
+  a.rts();
+
+  a.label('check_enemy_hit');
+  a.ldaZp(ZP_CUR_X);
+  a.sec();
+  a.sbcZp(ZP_EX);
+  a.bpl('dx_pos');
+  a.eorImm(0xff);
+  a.clc();
+  a.adcImm(0x01);
+  a.label('dx_pos');
+  a.cmpImm(0x07);
+  a.bcs('no_hit');
+
+  a.ldaZp(ZP_CUR_Y);
+  a.sec();
+  a.sbcZp(ZP_EY);
+  a.bpl('dy_pos');
+  a.eorImm(0xff);
+  a.clc();
+  a.adcImm(0x01);
+  a.label('dy_pos');
+  a.cmpImm(0x07);
+  a.bcs('no_hit');
+
+  a.ldaImm(20);
+  a.staZp(ZP_CUR_X);
+  a.ldaImm(52);
+  a.staZp(ZP_CUR_Y);
+  a.ldaImm(0x1f);
+  a.staAbs(0x400c);
+  a.ldaImm(0x0a);
+  a.staAbs(0x400e);
+  a.ldaImm(0x18);
+  a.staAbs(0x400f);
+  a.label('no_hit');
+  a.rts();
 
   // --- Subroutines ---
   a.label('can_move');
@@ -775,13 +929,84 @@ export function createBuiltInMazeRom() {
   a.staAbs(0x4016);
   a.ldaImm(0x00);
   a.staAbs(0x4016);
+
+  // Port 1 ($4016): P1 -> P3 -> Sig1 (0x08 if Four Score)
   a.ldxImm(0x08);
-  a.label('pad_loop');
+  a.label('pad1_loop');
   a.ldaAbs(0x4016);
   a.lsrA();
   a.rorZp(ZP_PAD);
   a.dex();
-  a.bne('pad_loop');
+  a.bne('pad1_loop');
+
+  a.ldxImm(0x08);
+  a.label('pad3_loop');
+  a.ldaAbs(0x4016);
+  a.lsrA();
+  a.rorZp(ZP_PAD3);
+  a.dex();
+  a.bne('pad3_loop');
+
+  a.ldxImm(0x08);
+  a.label('sig1_loop');
+  a.ldaAbs(0x4016);
+  a.lsrA();
+  a.rorZp(ZP_SIG1);
+  a.dex();
+  a.bne('sig1_loop');
+
+  // Port 2 ($4017): P2 -> P4 -> Sig2 (0x04 if Four Score)
+  a.ldxImm(0x08);
+  a.label('pad2_loop');
+  a.ldaAbs(0x4017);
+  a.lsrA();
+  a.rorZp(ZP_PAD2);
+  a.dex();
+  a.bne('pad2_loop');
+
+  a.ldxImm(0x08);
+  a.label('pad4_loop');
+  a.ldaAbs(0x4017);
+  a.lsrA();
+  a.rorZp(ZP_PAD4);
+  a.dex();
+  a.bne('pad4_loop');
+
+  a.ldxImm(0x08);
+  a.label('sig2_loop');
+  a.ldaAbs(0x4017);
+  a.lsrA();
+  a.rorZp(ZP_SIG2);
+  a.dex();
+  a.bne('sig2_loop');
+
+  // Activate P2 on any input
+  a.ldaZp(ZP_PAD2);
+  a.beq('chk_fs');
+  a.ldaImm(0x01);
+  a.staZp(ZP_ACT2);
+
+  // Only allow P3/P4 if Four Score signature 0x08 present
+  a.label('chk_fs');
+  a.ldaZp(ZP_SIG1);
+  a.cmpImm(0x08);
+  a.beq('fs_present');
+  a.ldaImm(0x00);
+  a.staZp(ZP_PAD3);
+  a.staZp(ZP_PAD4);
+  a.rts();
+
+  a.label('fs_present');
+  a.ldaZp(ZP_PAD3);
+  a.beq('chk_p4_act');
+  a.ldaImm(0x01);
+  a.staZp(ZP_ACT3);
+  a.label('chk_p4_act');
+  a.ldaZp(ZP_PAD4);
+  a.beq('pad_done');
+  a.ldaImm(0x01);
+  a.staZp(ZP_ACT4);
+  a.label('pad_done');
   a.rts();
 
   // load_level
@@ -954,11 +1179,23 @@ export function createBuiltInMazeRom() {
   a.jmp('draw_row');
   a.label('draw_rows_done');
 
-  // Set player & enemy starting positions
+  // Set players & enemy starting positions
   a.ldaImm(20);
   a.staZp(ZP_PX);
   a.ldaImm(52);
   a.staZp(ZP_PY);
+  a.ldaImm(36);
+  a.staZp(ZP_PX2);
+  a.ldaImm(52);
+  a.staZp(ZP_PY2);
+  a.ldaImm(22);
+  a.staZp(ZP_PX3);
+  a.ldaImm(52);
+  a.staZp(ZP_PY3);
+  a.ldaImm(34);
+  a.staZp(ZP_PX4);
+  a.ldaImm(52);
+  a.staZp(ZP_PY4);
   a.ldaImm(32);
   a.staZp(ZP_EX);
   a.ldaImm(212);

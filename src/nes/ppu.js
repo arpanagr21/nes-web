@@ -59,6 +59,7 @@ export class PPU {
     this.cycle = 0;
     this.frameCount = 0;
     this.frameComplete = false;
+    this.renderEnabled = true;
 
     // Per-scanline tile cache
     this.bgTileLo = 0;
@@ -91,6 +92,7 @@ export class PPU {
     this.cycle = 0;
     this.frameCount = 0;
     this.frameComplete = false;
+    this.renderEnabled = true;
   }
 
   isRenderingEnabled() {
@@ -379,12 +381,15 @@ export class PPU {
       if (isSpr0 && x < 255 && (this.mask & 0x18) === 0x18) {
         this.status |= 0x40;
       }
+      if (!this.renderEnabled) return;
       if (!sprPriority) {
         finalColorAddr = (sprPalette << 2) | sprPixel;
       } else {
         finalColorAddr = (bgPalette << 2) | bgPixel;
       }
     }
+
+    if (!this.renderEnabled) return;
 
     let colorIdx = this.paletteRam[finalColorAddr & 0x1f] & 0x3f;
     if (this.mask & 0x01) {

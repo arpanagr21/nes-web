@@ -1,13 +1,24 @@
+import { FourScorePort } from './controller.js';
+
 export class Bus {
-  constructor({ ppu, apu, controller1, controller2 }) {
+  constructor({ ppu, apu, controller1, controller2, controller3, controller4 }) {
     this.ram = new Uint8Array(2048);
     this.ppu = ppu;
     this.apu = apu;
     this.controller1 = controller1;
     this.controller2 = controller2;
+    this.controller3 = controller3;
+    this.controller4 = controller4;
+    this.port1 = new FourScorePort(controller1, controller3, 0x10);
+    this.port2 = new FourScorePort(controller2, controller4, 0x20);
     this.cartridge = null;
     this.cpu = null;
     this.openBus = 0;
+  }
+
+  setFourScore(enabled) {
+    this.port1.fourScore = Boolean(enabled);
+    this.port2.fourScore = Boolean(enabled);
   }
 
   connectCpu(cpu) {
@@ -34,9 +45,9 @@ export class Bus {
     } else if (a === 0x4015) {
       val = this.apu.cpuRead(a);
     } else if (a === 0x4016) {
-      val = (this.openBus & 0xe0) | this.controller1.read();
+      val = (this.openBus & 0xe0) | this.port1.read();
     } else if (a === 0x4017) {
-      val = (this.openBus & 0xe0) | this.controller2.read();
+      val = (this.openBus & 0xe0) | this.port2.read();
     } else if (a >= 0x4020) {
       val = this.cartridge ? this.cartridge.cpuRead(a) : 0;
     }
@@ -64,8 +75,8 @@ export class Bus {
         this.cpu.stallCycles += 513 + (this.cpu.cycles & 1);
       }
     } else if (a === 0x4016) {
-      this.controller1.write(val);
-      this.controller2.write(val);
+      this.port1.write(val);
+      this.port2.write(val);
     } else if ((a >= 0x4000 && a <= 0x4013) || a === 0x4015 || a === 0x4017) {
       this.apu.cpuWrite(a, val);
     } else if (a >= 0x4020) {

@@ -308,6 +308,7 @@ export class APU {
     this.sampleRate = 44100;
     this.sampleAccumulator = 0;
     this.samples = [];
+    this.audioEnabled = true;
 
     // Simple DC blocker & smoothing filter state
     this.prevIn = 0;
@@ -577,7 +578,7 @@ export class APU {
     this.sampleAccumulator += this.sampleRate;
     if (this.sampleAccumulator >= CPU_FREQ) {
       this.sampleAccumulator -= CPU_FREQ;
-      if (this.samples.length < 8192) {
+      if (this.audioEnabled && this.samples.length < 8192) {
         this.samples.push(this.mix());
       }
     }
