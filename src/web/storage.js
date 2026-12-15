@@ -4,7 +4,7 @@
  */
 
 const DB_NAME = 'moj-masti-nes-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 export const SMOL_VAULT_LIMIT_BYTES = 8 * 1024 * 1024; // 8 MB per user browser
 
 function openDb() {
@@ -21,6 +21,9 @@ function openDb() {
       if (!db.objectStoreNames.contains('states')) {
         const store = db.createObjectStore('states', { keyPath: 'id' });
         store.createIndex('byCrc', 'crc32', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('cheats')) {
+        db.createObjectStore('cheats', { keyPath: 'crc32' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -197,12 +200,33 @@ export class SmolStorage {
     await txDone(tx);
   }
 
+  async saveCheats(crc32, cheats) {
+    if (!crc32) return;
+    const db = await this.dbPromise;
+    const tx = db.transaction('cheats', 'readwrite');
+    tx.objectStore('cheats').put({
+      crc32,
+      cheats: Array.isArray(cheats) ? cheats : [],
+      updatedAt: Date.now(),
+    });
+    await txDone(tx);
+  }
+
+  async loadCheats(crc32) {
+    if (!crc32) return [];
+    const db = await this.dbPromise;
+    const tx = db.transaction('cheats', 'readonly');
+    const rec = await reqPromise(tx.objectStore('cheats').get(crc32));
+    return rec && Array.isArray(rec.cheats) ? rec.cheats : [];
+  }
+
   async clearAll() {
     const db = await this.dbPromise;
-    const tx = db.transaction(['roms', 'sram', 'states'], 'readwrite');
+    const tx = db.transaction(['roms', 'sram', 'states', 'cheats'], 'readwrite');
     tx.objectStore('roms').clear();
     tx.objectStore('sram').clear();
     tx.objectStore('states').clear();
+    tx.objectStore('cheats').clear();
     await txDone(tx);
   }
 }

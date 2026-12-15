@@ -14,6 +14,25 @@ export class Bus {
     this.cartridge = null;
     this.cpu = null;
     this.openBus = 0;
+    this.romCheats = new Map();
+    this.hasRomCheats = false;
+  }
+
+  setRomCheats(cheats) {
+    this.romCheats.clear();
+    if (Array.isArray(cheats)) {
+      for (let i = 0; i < cheats.length; i++) {
+        const c = cheats[i];
+        const addr = c.addr & 0xffff;
+        let bucket = this.romCheats.get(addr);
+        if (!bucket) {
+          bucket = [];
+          this.romCheats.set(addr, bucket);
+        }
+        bucket.push({ val: c.val & 0xff, cmp: c.cmp === null || c.cmp === undefined ? null : (c.cmp & 0xff) });
+      }
+    }
+    this.hasRomCheats = this.romCheats.size > 0;
   }
 
   setFourScore(enabled) {
@@ -50,6 +69,18 @@ export class Bus {
       val = (this.openBus & 0xe0) | this.port2.read();
     } else if (a >= 0x4020) {
       val = this.cartridge ? this.cartridge.cpuRead(a) : 0;
+      if (this.hasRomCheats && a >= 0x8000) {
+        const list = this.romCheats.get(a);
+        if (list) {
+          for (let i = 0; i < list.length; i++) {
+            const c = list[i];
+            if (c.cmp === null || val === c.cmp) {
+              val = c.val;
+              break;
+            }
+          }
+        }
+      }
     }
 
     this.openBus = val;

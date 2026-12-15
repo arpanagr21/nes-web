@@ -3,6 +3,7 @@ import { Button } from '../nes/controller.js';
 import { NES_PALETTE } from '../nes/ppu.js';
 import { createBuiltInMazeRom } from '../nes/demo-rom.js';
 import { NetplayClient } from '../nes/netplay.js';
+import { parseCheatCode } from '../nes/cheats.js';
 import { SmolStorage, formatBytes } from './storage.js';
 
 const SAVE_SLOTS = [1, 2, 3, 4];
@@ -141,13 +142,17 @@ class EmulatorApp {
     this.currentRoomToken = '';
     this.currentHostToken = '';
     this.pendingInvite = null;
+    this.cheats = [];
+    this.ramPrevSnapshot = null;
+    this.ramCandidates = null;
 
     this.bindUI();
     this.checkInviteInUrl();
     this.autoShowTouchPad();
     this.refreshStorageUI();
     this.renderSaveSlots([]);
-  }
+    this.renderCheats();
+    this.renderRamScan();
 
   autoShowTouchPad() {
     const isTouch = window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
@@ -292,10 +297,37 @@ class EmulatorApp {
     $('btn-clear-vault').addEventListener('click', async () => {
       if (!confirm('Clear all saved ROMs, Save States, and Battery SRAM from your browser?')) return;
       await this.storage.clearAll();
+      this.cheats = [];
+      this.nes.setCheats([]);
+      this.renderCheats();
       await this.refreshStorageUI();
       if (this.currentCrc) this.renderSaveSlots([]);
       this.showToast('Smol Vault cleared');
     });
+
+    // Cheats & Live RAM Finder
+    $('btn-add-cheat').addEventListener('click', () => this.addCheatFromInputs());
+    for (const id of ['cheat-code-input', 'cheat-label-input']) {
+      $(id).addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          this.addCheatFromInputs();
+        }
+      });
+    }
+    $('btn-ram-snap').addEventListener('click', () => this.snapRam());
+    $('btn-ram-changed').addEventListener('click', () => this.filterRam('changed'));
+    $('btn-ram-same').addEventListener('click', () => this.filterRam('same'));
+    $('btn-ram-dec').addEventListener('click', () => this.filterRam('dec'));
+    $('btn-ram-inc').addEventListener('click', () => this.filterRam('inc'));
+    $('btn-ram-exact').addEventListener('click', () => this.filterRam('exact'));
+    $('ram-exact-val').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.filterRam('exact');
+      }
+    });
+    $('btn-ram-reset').addEventListener('click', () => this.resetRamScan());
 
     // Inspector
     $('btn-inspector').addEventListener('click', () => {
@@ -644,6 +676,8 @@ class EmulatorApp {
 
   handleNetStatus(status) {
     const active = status === 'connected' || status === 'synced' || status === 'reconnecting';
+    this.nes.setCheatsSuppressed(active);
+    $('cheat-netplay-warn')?.classList.toggle('hidden', !active);
     $('net-host-row')?.classList.toggle('hidden', active);
     $('btn-host-room').parentElement?.classList.toggle('hidden', active);
     $('net-share-row').classList.toggle('hidden', !active);
@@ -756,6 +790,8 @@ class EmulatorApp {
 
     await this.refreshStorageUI();
     await this.refreshStatesList();
+    await this.loadCheatsForCurrentRom();
+    this.resetRamScan();
     this.startLoop();
   }
 
@@ -1112,6 +1148,255 @@ class EmulatorApp {
       sw.style.background = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
       sw.title = `$${(0x3f00 + i).toString(16).toUpperCase()}: $${(ppu.paletteRam[i] & 0x3f).toString(16).toUpperCase().padStart(2, '0')}`;
       palEl.appendChild(sw);
+    }
+  }
+
+  async loadCheatsForCurrentRom() {
+    this.cheats = this.currentCrc ? await this.storage.loadCheats(this.currentCrc) : [];
+    this.nes.setCheats(this.cheats);
+    this.nes.setCheatsSuppressed(this.netplay.connected);
+    this.renderCheats();
+  }
+
+  async persistAndApplyCheats() {
+    this.nes.setCheats(this.cheats);
+    if (this.currentCrc) {
+      await this.storage.saveCheats(this.currentCrc, this.cheats);
+    }
+    this.renderCheats();
+  }
+
+  async addCheatFromInputs() {
+    if (!this.currentCrc) {
+      this.showToast('Load a ROM before adding cheats');
+      return;
+    }
+    const codeEl = $('cheat-code-input');
+    const labelEl = $('cheat-label-input');
+    try {
+      const parsed = parseCheatCode(codeEl.value, labelEl.value);
+      await this.addParsedCheat(parsed);
+      codeEl.value = '';
+      labelEl.value = '';
+    } catch (err) {
+      this.showToast(err.message);
+    }
+  }
+
+  async addParsedCheat(parsed) {
+    const existingIdx = this.cheats.findIndex((c) => c.code === parsed.code);
+    if (existingIdx >= 0) {
+      this.cheats[existingIdx] = { ...this.cheats[existingIdx], ...parsed, enabled: true };
+    } else {
+      this.cheats.push(parsed);
+    }
+    await this.persistAndApplyCheats();
+    this.showToast(`Cheat ON: ${parsed.label}`);
+  }
+
+  async toggleCheat(id) {
+    const item = this.cheats.find((c) => c.id === id);
+    if (!item) return;
+    item.enabled = !item.enabled;
+    await this.persistAndApplyCheats();
+  }
+
+  async deleteCheat(id) {
+    this.cheats = this.cheats.filter((c) => c.id !== id);
+    await this.persistAndApplyCheats();
+  }
+
+  renderCheats() {
+    const listEl = $('cheat-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    if (!this.currentCrc) {
+      listEl.innerHTML = '<p class="muted">LOAD ANY ROM TO ADD OR TOGGLE CHEATS.</p>';
+      return;
+    }
+    if (this.cheats.length === 0) {
+      listEl.innerHTML = '<p class="muted">NO CHEATS YET. ENTER A GAME GENIE CODE OR USE RAM FINDER BELOW.</p>';
+      return;
+    }
+
+    for (const c of this.cheats) {
+      const row = document.createElement('div');
+      row.className = 'cheat-item';
+
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = c.enabled !== false;
+      chk.addEventListener('change', () => this.toggleCheat(c.id));
+
+      const info = document.createElement('div');
+      info.className = 'cheat-item-info';
+
+      const title = document.createElement('div');
+      title.className = 'cheat-item-title';
+      const badge = document.createElement('span');
+      badge.className = 'cheat-badge';
+      badge.textContent = c.type === 'ram' ? 'RAM' : 'GG';
+      const lbl = document.createElement('span');
+      lbl.textContent = c.label;
+      title.append(badge, lbl);
+
+      const codeLine = document.createElement('div');
+      codeLine.className = 'cheat-item-code';
+      const addrHex = c.addr.toString(16).toUpperCase().padStart(4, '0');
+      const valHex = c.val.toString(16).toUpperCase().padStart(2, '0');
+      const cmpHex = c.cmp !== null && c.cmp !== undefined ? ` (IF $${c.cmp.toString(16).toUpperCase().padStart(2, '0')})` : '';
+      codeLine.textContent = `${c.code} • $${addrHex} = $${valHex}${cmpHex}`;
+
+      info.append(title, codeLine);
+
+      const del = document.createElement('button');
+      del.className = 'btn btn-xs btn-danger';
+      del.textContent = 'X';
+      del.title = 'Delete cheat';
+      del.addEventListener('click', () => this.deleteCheat(c.id));
+
+      row.append(chk, info, del);
+      listEl.appendChild(row);
+    }
+  }
+
+  resetRamScan() {
+    this.ramPrevSnapshot = null;
+    this.ramCandidates = null;
+    this.renderRamScan();
+  }
+
+  snapRam() {
+    if (!this.running || !this.nes.cartridge) {
+      this.showToast('Start a game first to scan RAM');
+      return;
+    }
+    this.ramPrevSnapshot = new Uint8Array(this.nes.bus.ram);
+    this.ramCandidates = Array.from({ length: 2048 }, (_, i) => i);
+    this.renderRamScan();
+    this.showToast('RAM snapshot taken (2048 bytes)');
+  }
+
+  filterRam(mode) {
+    if (!this.running || !this.nes.cartridge) {
+      this.showToast('Start a game first to scan RAM');
+      return;
+    }
+
+    const ram = this.nes.bus.ram;
+    if (this.ramCandidates === null) {
+      if (mode !== 'exact') {
+        this.snapRam();
+        return;
+      }
+      this.ramCandidates = Array.from({ length: 2048 }, (_, i) => i);
+    }
+
+    let exactTarget = 0;
+    if (mode === 'exact') {
+      const raw = $('ram-exact-val').value.trim();
+      if (!raw) {
+        this.showToast('Enter a value (e.g. 3 or $09)');
+        return;
+      }
+      const parsed = raw.startsWith('$')
+        ? parseInt(raw.slice(1), 16)
+        : raw.toLowerCase().startsWith('0x')
+          ? parseInt(raw.slice(2), 16)
+          : parseInt(raw, 10);
+      if (Number.isNaN(parsed) || parsed < 0 || parsed > 255) {
+        this.showToast('Value must be 0..255 or $00..$FF');
+        return;
+      }
+      exactTarget = parsed & 0xff;
+    }
+
+    const prev = this.ramPrevSnapshot || ram;
+    const next = [];
+    for (let i = 0; i < this.ramCandidates.length; i++) {
+      const addr = this.ramCandidates[i];
+      const cur = ram[addr];
+      const old = prev[addr];
+      if (mode === 'changed' && cur !== old) next.push(addr);
+      else if (mode === 'same' && cur === old) next.push(addr);
+      else if (mode === 'dec' && cur < old) next.push(addr);
+      else if (mode === 'inc' && cur > old) next.push(addr);
+      else if (mode === 'exact' && cur === exactTarget) next.push(addr);
+    }
+
+    this.ramCandidates = next;
+    this.ramPrevSnapshot = new Uint8Array(ram);
+    this.renderRamScan();
+  }
+
+  renderRamScan() {
+    const countEl = $('ram-scan-count');
+    const resultsEl = $('ram-scan-results');
+    if (!countEl || !resultsEl) return;
+
+    resultsEl.innerHTML = '';
+    if (this.ramCandidates === null) {
+      countEl.textContent = 'IDLE';
+      resultsEl.innerHTML = '<p class="muted">CLICK SNAP, LOSE A LIFE/COIN, THEN CLICK &lt; OR != TO FIND ITS ADDRESS.</p>';
+      return;
+    }
+
+    const total = this.ramCandidates.length;
+    countEl.textContent = `${total} HIT${total === 1 ? '' : 'S'}`;
+    if (total === 0) {
+      resultsEl.innerHTML = '<p class="muted">NO MATCHES. CLICK CLR + SNAP TO START OVER.</p>';
+      return;
+    }
+
+    const limit = Math.min(total, 40);
+    for (let i = 0; i < limit; i++) {
+      const addr = this.ramCandidates[i];
+      const val = this.nes.bus.ram[addr];
+      const addrHex = addr.toString(16).toUpperCase().padStart(4, '0');
+      const valHex = val.toString(16).toUpperCase().padStart(2, '0');
+
+      const hit = document.createElement('div');
+      hit.className = 'ram-hit';
+
+      const text = document.createElement('span');
+      text.textContent = `$${addrHex} = ${val} ($${valHex})`;
+
+      const acts = document.createElement('div');
+      acts.className = 'ram-hit-actions';
+
+      const holdBtn = document.createElement('button');
+      holdBtn.className = 'btn btn-xs btn-gold';
+      holdBtn.textContent = 'HOLD';
+      holdBtn.title = `Freeze $${addrHex} at ${val}`;
+      holdBtn.addEventListener('click', async () => {
+        try {
+          await this.addParsedCheat(parseCheatCode(`${addrHex}:${valHex}`, `Freeze $${addrHex}`));
+        } catch (err) {
+          this.showToast(err.message);
+        }
+      });
+
+      const editBtn = document.createElement('button');
+      editBtn.className = 'btn btn-xs btn-secondary';
+      editBtn.textContent = 'EDIT';
+      editBtn.title = `Prepare custom value for $${addrHex}`;
+      editBtn.addEventListener('click', () => {
+        const codeInput = $('cheat-code-input');
+        codeInput.value = `${addrHex}:${valHex}`;
+        codeInput.focus();
+      });
+
+      acts.append(holdBtn, editBtn);
+      hit.append(text, acts);
+      resultsEl.appendChild(hit);
+    }
+
+    if (total > limit) {
+      const more = document.createElement('p');
+      more.className = 'muted';
+      more.textContent = `SHOWING ${limit} OF ${total} — FILTER MORE TO NARROW DOWN.`;
+      resultsEl.appendChild(more);
     }
   }
 }

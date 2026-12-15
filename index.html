@@ -149,6 +149,7 @@
           <div class="tabs">
             <button class="tab active" data-tab="saves">SAVES</button>
             <button class="tab" data-tab="library">ROMS</button>
+            <button class="tab" data-tab="cheats">CHEATS</button>
             <button class="tab" data-tab="online">ONLINE</button>
             <button class="tab" data-tab="controls">CONFIG</button>
           </div>
@@ -198,6 +199,50 @@
 
             <div class="vault-footer">
               <button class="btn btn-sm btn-danger" id="btn-clear-vault">WIPE VAULT</button>
+            </div>
+          </div>
+
+          <!-- Tab: Game Genie & RAM Cheats -->
+          <div class="tab-panel" id="tab-cheats">
+            <div class="panel-header">
+              <div>
+                <h3>CHEAT GENIE</h3>
+                <p class="muted">GAME GENIE (6/8) • RAM FREEZE ($ADDR:VAL)</p>
+              </div>
+            </div>
+
+            <div class="cheat-warn hidden" id="cheat-netplay-warn">
+              ONLINE ROOM ACTIVE: CHEATS PAUSED TO PREVENT DESYNC.
+            </div>
+
+            <div class="cheat-form">
+              <input type="text" id="cheat-code-input" maxlength="20" placeholder="SXIOPO, SLXPLOVS, or 075A:09" />
+              <div class="cheat-row">
+                <input type="text" id="cheat-label-input" maxlength="28" placeholder="Label (e.g. Inf Lives)" />
+                <button class="btn btn-gold btn-sm" id="btn-add-cheat">+ ADD</button>
+              </div>
+            </div>
+
+            <div class="cheat-list" id="cheat-list"></div>
+
+            <div class="ram-finder-box">
+              <div class="ram-head">
+                <h4>LIVE RAM FINDER ($0000-$07FF)</h4>
+                <span class="muted" id="ram-scan-count">IDLE</span>
+              </div>
+              <div class="ram-btns">
+                <button class="btn btn-sm btn-primary" id="btn-ram-snap" title="Take initial RAM snapshot">SNAP</button>
+                <button class="btn btn-sm btn-control" id="btn-ram-changed" title="Value changed since last scan">!=</button>
+                <button class="btn btn-sm btn-control" id="btn-ram-same" title="Value stayed same">==</button>
+                <button class="btn btn-sm btn-control" id="btn-ram-dec" title="Value decreased">&lt;</button>
+                <button class="btn btn-sm btn-control" id="btn-ram-inc" title="Value increased">&gt;</button>
+                <button class="btn btn-sm btn-danger" id="btn-ram-reset" title="Clear search">CLR</button>
+              </div>
+              <div class="ram-exact-row">
+                <input type="text" id="ram-exact-val" maxlength="8" placeholder="Exact dec or $hex (e.g. 3 or $FF)" />
+                <button class="btn btn-sm btn-secondary" id="btn-ram-exact">= VAL</button>
+              </div>
+              <div class="ram-results" id="ram-scan-results"></div>
             </div>
           </div>
 

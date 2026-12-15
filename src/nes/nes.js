@@ -37,6 +37,50 @@ export class NES {
     this.apu.readMemory = (addr) => this.bus.cpuRead(addr);
 
     this.cartridge = null;
+    this.activeCheats = [];
+    this.ramCheats = [];
+    this.cheatsSuppressed = false;
+  }
+
+  setCheats(cheats) {
+    this.activeCheats = Array.isArray(cheats) ? cheats.slice() : [];
+    this.syncActiveCheats();
+  }
+
+  setCheatsSuppressed(suppressed) {
+    const next = Boolean(suppressed);
+    if (this.cheatsSuppressed === next) return;
+    this.cheatsSuppressed = next;
+    this.syncActiveCheats();
+  }
+
+  syncActiveCheats() {
+    if (this.cheatsSuppressed) {
+      this.bus.setRomCheats([]);
+      this.ramCheats = [];
+      return;
+    }
+    const romCheats = [];
+    const ramCheats = [];
+    for (let i = 0; i < this.activeCheats.length; i++) {
+      const c = this.activeCheats[i];
+      if (!c || c.enabled === false) continue;
+      if (c.type === 'ram') {
+        ramCheats.push({ addr: c.addr & 0x07ff, val: c.val & 0xff });
+      } else if (c.type === 'rom') {
+        romCheats.push(c);
+      }
+    }
+    this.bus.setRomCheats(romCheats);
+    this.ramCheats = ramCheats;
+  }
+
+  applyRamCheats() {
+    if (this.cheatsSuppressed || this.ramCheats.length === 0) return;
+    for (let i = 0; i < this.ramCheats.length; i++) {
+      const c = this.ramCheats[i];
+      this.bus.ram[c.addr] = c.val;
+    }
   }
 
   setFourScore(enabled) {
@@ -48,6 +92,7 @@ export class NES {
     this.cartridge = cart;
     this.bus.connectCartridge(cart);
     this.ppu.connectCartridge(cart);
+    this.setCheats([]);
     this.reset(true);
     return cart;
   }
@@ -77,6 +122,7 @@ export class NES {
 
   stepFrame(renderOutput = true) {
     if (!this.cartridge) return 0;
+    this.applyRamCheats();
     const prevRender = this.ppu.renderEnabled;
     const prevAudio = this.apu.audioEnabled;
     this.ppu.renderEnabled = renderOutput;
