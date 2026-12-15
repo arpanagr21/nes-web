@@ -36,6 +36,7 @@ const (
 	MsgReset      byte = 0x08
 	MsgResyncReq  byte = 0x09
 	MsgCheckpoint byte = 0x0A
+	MsgSignal     byte = 0x0B
 )
 
 const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -380,10 +381,10 @@ func (c *Client) readPump() {
 func (c *Client) handleMessage(msg []byte) {
 	switch msg[0] {
 	case MsgInput:
-		if len(msg) != 7 {
+		if len(msg) != 7 && len(msg) != 10 {
 			return
 		}
-		out := make([]byte, 7)
+		out := make([]byte, len(msg))
 		copy(out, msg)
 		out[1] = byte(c.slot)
 		c.broadcastOthers(out)
@@ -468,6 +469,25 @@ func (c *Client) handleMessage(msg []byte) {
 		c.room.mu.Unlock()
 		if auth != nil && auth != c {
 			auth.enqueue([]byte{MsgResyncReq})
+		}
+
+	case MsgSignal:
+		// [0x0B][fromSlot][toSlot][json SDP/ICE <= 8KB]
+		if len(msg) < 4 || len(msg) > 8192 {
+			return
+		}
+		toSlot := int(msg[2])
+		if toSlot < 0 || toSlot >= MaxPlayersPerRoom || toSlot == c.slot {
+			return
+		}
+		out := make([]byte, len(msg))
+		copy(out, msg)
+		out[1] = byte(c.slot)
+		c.room.mu.Lock()
+		target := c.room.players[toSlot]
+		c.room.mu.Unlock()
+		if target != nil {
+			target.enqueue(out)
 		}
 	}
 }

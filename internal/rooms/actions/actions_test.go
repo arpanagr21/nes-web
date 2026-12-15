@@ -214,3 +214,46 @@ func TestActionsUnitAndRoomFlow(t *testing.T) {
 		t.Fatalf("expected P1 to reclaim slot 0, got %v", info1b)
 	}
 }
+
+func TestMsgSignalAnd10ByteInputRelay(t *testing.T) {
+	application := app.New(app.Config{})
+	room, err := application.Rooms.Create.Run(context.Background(), dto.CreateRoomRequest{Crc32: "beef5678"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(application.Handler)
+	defer srv.Close()
+
+	wsBase := srv.URL + "/ws?room=" + room.Code + "&t=" + room.Token + "&crc=beef5678"
+	c1, br1 := dialTestWS(t, wsBase+"&ht="+room.HostToken+"&pk=sigone111111")
+	defer c1.Close()
+	_ = readServerBinary(t, br1)
+
+	c2, br2 := dialTestWS(t, wsBase+"&pk=sigtwo222222")
+	defer c2.Close()
+	_ = readServerBinary(t, br2)
+
+	// Drain initial peer join broadcast on c1
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = readServerBinary(t, br1)
+
+	// 1. P1 sends MsgSignal targeting slot 1 with spoofed sender byte 3
+	sigPayload := append([]byte{repository.MsgSignal, 3, 1}, []byte(`{"sdp":{"type":"offer"}}`)...)
+	writeClientMaskedBinary(t, c1, sigPayload)
+
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got := readServerBinary(t, br2)
+	if got[0] != repository.MsgSignal || got[1] != 0 || got[2] != 1 {
+		t.Fatalf("expected [MsgSignal, 0, 1, ...], got %v", got)
+	}
+	if string(got[3:]) != `{"sdp":{"type":"offer"}}` {
+		t.Fatalf("unexpected signal payload: %q", string(got[3:]))
+	}
+
+	// 2. P1 sends 10B redundant MsgInput; P2 must receive exact 10B packet
+	writeClientMaskedBinary(t, c1, []byte{repository.MsgInput, 9, 5, 0, 0, 0, 0x01, 0x02, 0x03, 0x04})
+	gotIn := readServerBinary(t, br2)
+	if len(gotIn) != 10 || gotIn[0] != repository.MsgInput || gotIn[1] != 0 || gotIn[6] != 0x01 || gotIn[9] != 0x04 {
+		t.Fatalf("expected 10B MsgInput from slot 0, got %v", gotIn)
+	}
+}

@@ -11,6 +11,7 @@ export const NET_MSG = {
   RESET: 0x08,
   RESYNC_REQ: 0x09,
   CHECKPOINT: 0x0a,
+  SIGNAL: 0x0b,
 };
 
 const RING_SIZE = 16;
@@ -47,12 +48,15 @@ export class NetplayClient {
     this.authoritySlot = 0;
     this.playerMask = 1;
     this.fourScore = false;
-    this.inputDelay = 2;
+    this.inputDelay = 0;
     this.frame = 0;
     this.rttMs = 0;
     this.rollbackCount = 0;
     this.lastHeardAt = new Float64Array(4);
     this.lastResyncReqAt = 0;
+    this.peers = new Map();
+    this.textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    this.textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
 
     // Pre-allocated ring buffer (zero GC during 60fps play)
     this.stateRing = Array.from({ length: RING_SIZE }, () => new Uint8Array(BINARY_STATE_MAX_BYTES));
@@ -70,7 +74,7 @@ export class NetplayClient {
     this.rollbackToFrame = null;
 
     // Reusable binary packet buffers
-    this.inputPkt = new Uint8Array(7);
+    this.inputPkt = new Uint8Array(10);
     this.inputDv = new DataView(this.inputPkt.buffer);
     this.pingPkt = new Uint8Array(9);
     this.pingDv = new DataView(this.pingPkt.buffer);
@@ -108,6 +112,7 @@ export class NetplayClient {
 
   connect({ wsUrl }) {
     this.clearTimers();
+    this.closeAllPeers();
     if (this.ws) {
       this.detachSocket(this.ws);
       this.ws = null;
@@ -180,6 +185,7 @@ export class NetplayClient {
     this.wsUrl = '';
     this.roomJoined = false;
     this.clearTimers();
+    this.closeAllPeers();
     if (this.ws) {
       this.detachSocket(this.ws);
       this.ws = null;
@@ -248,6 +254,7 @@ export class NetplayClient {
           this.resetSyncState(this.frame);
         }
         this.nes.setFourScore(this.fourScore);
+        this.syncWebRTCPeers();
         this.onRoomInfo({
           mySlot: this.mySlot,
           playerMask: this.playerMask,
@@ -265,11 +272,23 @@ export class NetplayClient {
       }
 
       case NET_MSG.INPUT: {
-        if (pkt.length !== 7) return;
+        if (pkt.length !== 7 && pkt.length !== 10) return;
         const slot = pkt[1];
         const frame = dv.getUint32(2, true);
-        const mask = pkt[6];
-        this.onRemoteInput(slot, frame, mask);
+        if (pkt.length === 10) {
+          for (let k = 3; k >= 1; k--) {
+            if (frame >= k) this.onRemoteInput(slot, frame - k, pkt[6 + k]);
+          }
+        }
+        this.onRemoteInput(slot, frame, pkt[6]);
+        break;
+      }
+      case NET_MSG.SIGNAL: {
+        if (pkt.length < 4) return;
+        const fromSlot = pkt[1];
+        const toSlot = pkt[2];
+        if (toSlot !== this.mySlot || fromSlot === this.mySlot || fromSlot >= 4) return;
+        this.handleSignal(fromSlot, pkt.subarray(3));
         break;
       }
 
@@ -386,7 +405,10 @@ export class NetplayClient {
     this.inputPkt[1] = this.mySlot;
     this.inputDv.setUint32(2, targetFrame >>> 0, true);
     this.inputPkt[6] = localMask & 0xff;
-    this.sendBytes(this.inputPkt);
+    this.inputPkt[7] = targetFrame >= 1 ? this.inputs[this.mySlot][(targetFrame - 1) & 255] : 0;
+    this.inputPkt[8] = targetFrame >= 2 ? this.inputs[this.mySlot][(targetFrame - 2) & 255] : 0;
+    this.inputPkt[9] = targetFrame >= 3 ? this.inputs[this.mySlot][(targetFrame - 3) & 255] : 0;
+    this.sendInputPacket();
 
     // 2. Rollback & headless catch-up if any remote input mispredicted
     if (this.rollbackToFrame !== null && this.rollbackToFrame < this.frame) {
@@ -432,5 +454,210 @@ export class NetplayClient {
         this.sendStatePacket(NET_MSG.CHECKPOINT);
       }
     }
+  }
+
+  getTransportLabel() {
+    let remoteCount = 0;
+    let p2pOpen = 0;
+    for (let s = 0; s < 4; s++) {
+      if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+      remoteCount++;
+      const peer = this.peers.get(s);
+      if (peer?.dc?.readyState === 'open') p2pOpen++;
+    }
+    if (remoteCount > 0 && p2pOpen === remoteCount) return 'P2P';
+    if (p2pOpen > 0) return 'P2P+WS';
+    return 'WS';
+  }
+
+  sendInputPacket() {
+    let needWsFallback = false;
+    let anyRemote = false;
+    for (let s = 0; s < 4; s++) {
+      if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+      anyRemote = true;
+      const peer = this.peers.get(s);
+      if (peer?.dc?.readyState === 'open' && peer.dc.bufferedAmount < 65536) {
+        try {
+          peer.dc.send(this.inputPkt);
+          continue;
+        } catch {}
+      }
+      needWsFallback = true;
+    }
+    if (needWsFallback || !anyRemote) {
+      this.sendBytes(this.inputPkt);
+    }
+  }
+
+  sendSignal(toSlot, payload) {
+    if (!this.textEncoder || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const encoded = this.textEncoder.encode(JSON.stringify(payload));
+    const pkt = new Uint8Array(3 + encoded.length);
+    pkt[0] = NET_MSG.SIGNAL;
+    pkt[1] = this.mySlot;
+    pkt[2] = toSlot;
+    pkt.set(encoded, 3);
+    this.sendBytes(pkt);
+  }
+
+  syncWebRTCPeers() {
+    if (typeof RTCPeerConnection === 'undefined' || !this.roomJoined) return;
+    for (let s = 0; s < 4; s++) {
+      const active = s !== this.mySlot && (this.playerMask & (1 << s)) !== 0;
+      if (!active) {
+        this.closePeer(s);
+      } else if (!this.peers.has(s)) {
+        this.createPeer(s, this.mySlot < s);
+      }
+    }
+  }
+
+  closePeer(slot) {
+    const state = this.peers.get(slot);
+    if (!state) return;
+    this.peers.delete(slot);
+    if (state.dc) {
+      state.dc.onopen = null;
+      state.dc.onclose = null;
+      state.dc.onerror = null;
+      state.dc.onmessage = null;
+      try { state.dc.close(); } catch {}
+    }
+    state.pc.onnegotiationneeded = null;
+    state.pc.onicecandidate = null;
+    state.pc.ondatachannel = null;
+    state.pc.onconnectionstatechange = null;
+    try { state.pc.close(); } catch {}
+  }
+
+  closeAllPeers() {
+    for (const slot of Array.from(this.peers.keys())) {
+      this.closePeer(slot);
+    }
+  }
+
+  createPeer(peerSlot, isInitiator) {
+    if (typeof RTCPeerConnection === 'undefined') return null;
+    let pc;
+    try {
+      pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+        ],
+      });
+    } catch {
+      return null;
+    }
+
+    const state = {
+      pc,
+      dc: null,
+      polite: this.mySlot > peerSlot,
+      makingOffer: false,
+      ignoreOffer: false,
+    };
+    this.peers.set(peerSlot, state);
+
+    pc.onicecandidate = ({ candidate }) => {
+      if (this.peers.get(peerSlot) !== state || !candidate) return;
+      this.sendSignal(peerSlot, { candidate });
+    };
+
+    pc.onnegotiationneeded = async () => {
+      if (this.peers.get(peerSlot) !== state) return;
+      try {
+        state.makingOffer = true;
+        await pc.setLocalDescription();
+        if (this.peers.get(peerSlot) !== state || !pc.localDescription) return;
+        this.sendSignal(peerSlot, { sdp: pc.localDescription });
+      } catch {
+      } finally {
+        state.makingOffer = false;
+      }
+    };
+
+    pc.ondatachannel = (ev) => {
+      if (this.peers.get(peerSlot) !== state) return;
+      this.attachDataChannel(peerSlot, state, ev.channel);
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.peers.get(peerSlot) !== state) return;
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        this.closePeer(peerSlot);
+      }
+    };
+
+    if (isInitiator) {
+      try {
+        const dc = pc.createDataChannel('nes-input', { ordered: false, maxRetransmits: 0 });
+        this.attachDataChannel(peerSlot, state, dc);
+      } catch {}
+    }
+
+    return state;
+  }
+
+  attachDataChannel(peerSlot, state, dc) {
+    dc.binaryType = 'arraybuffer';
+    state.dc = dc;
+    dc.onmessage = (ev) => {
+      if (this.peers.get(peerSlot) !== state) return;
+      if (ev.data instanceof ArrayBuffer) {
+        this.handlePacket(new Uint8Array(ev.data));
+      }
+    };
+    dc.onclose = () => {
+      if (this.peers.get(peerSlot) === state && state.dc === dc) {
+        state.dc = null;
+      }
+    };
+  }
+
+  async handleSignal(fromSlot, payloadBytes) {
+    if (!this.textDecoder || typeof RTCPeerConnection === 'undefined') return;
+    let data;
+    try {
+      data = JSON.parse(this.textDecoder.decode(payloadBytes));
+    } catch {
+      return;
+    }
+
+    let state = this.peers.get(fromSlot);
+    if (state && (state.pc.connectionState === 'failed' || state.pc.connectionState === 'closed')) {
+      this.closePeer(fromSlot);
+      state = null;
+    }
+    if (!state) {
+      state = this.createPeer(fromSlot, false);
+      if (!state) return;
+    }
+
+    const { pc } = state;
+    try {
+      if (data.sdp) {
+        const offerCollision =
+          data.sdp.type === 'offer' &&
+          (state.makingOffer || pc.signalingState !== 'stable');
+        state.ignoreOffer = !state.polite && offerCollision;
+        if (state.ignoreOffer) return;
+
+        await pc.setRemoteDescription(data.sdp);
+        if (this.peers.get(fromSlot) !== state) return;
+        if (data.sdp.type === 'offer') {
+          await pc.setLocalDescription();
+          if (this.peers.get(fromSlot) !== state || !pc.localDescription) return;
+          this.sendSignal(fromSlot, { sdp: pc.localDescription });
+        }
+      } else if (data.candidate) {
+        try {
+          await pc.addIceCandidate(data.candidate);
+        } catch (err) {
+          if (!state.ignoreOffer) throw err;
+        }
+      }
+    } catch {}
   }
 }

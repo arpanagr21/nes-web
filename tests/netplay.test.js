@@ -105,3 +105,38 @@ test('NetplayClient ignores inputs before ROOM_INFO and isolates P2 from P1', ()
   assert.equal(client.inputs[0][client.inputDelay], 0, 'P1 input slot must remain 0');
   assert.equal(client.inputs[1][client.inputDelay], p2Right, 'P2 input slot must receive P2 move');
 });
+
+test('NetplayClient 10B redundant input packet heals dropped prior frames via rollback', () => {
+  const nes = new NES();
+  nes.loadROM(createBuiltInMazeRom());
+  const client = new NetplayClient(nes);
+  client.inputDelay = 0;
+
+  // Assign slot 0 (P1) with P2 present
+  client.handlePacket(new Uint8Array([0x04, 0, 0x03, 0, 0]));
+
+  // Advance 3 frames with P2 packet for frame 1 dropped (predicted 0)
+  client.stepFrame(0); // frame 0
+  client.stepFrame(0); // frame 1 (dropped from P2)
+  client.stepFrame(0); // frame 2
+
+  // Now only frame 2 arrives in a 10-byte redundant packet carrying m0(f=2)=0x10, m1(f=1)=0x20, m2(f=0)=0
+  const pkt = new Uint8Array(10);
+  const dv = new DataView(pkt.buffer);
+  pkt[0] = 0x01;
+  pkt[1] = 1; // P2
+  dv.setUint32(2, 2, true);
+  pkt[6] = 0x10; // m0 (frame 2)
+  pkt[7] = 0x20; // m1 (frame 1 - healed!)
+  pkt[8] = 0x00; // m2 (frame 0)
+  pkt[9] = 0x00;
+  client.handlePacket(pkt);
+
+  assert.equal(client.inputs[1][1], 0x20, 'Dropped frame 1 must heal from m1');
+  assert.equal(client.inputs[1][2], 0x10, 'Frame 2 must apply m0');
+  assert.equal(client.confirmedFrame[1], 2);
+
+  // Next step executes rollback for frame 1
+  client.stepFrame(0);
+  assert.ok(client.rollbackCount >= 1, 'Healing past dropped frame should trigger rollback');
+});

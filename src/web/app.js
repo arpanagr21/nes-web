@@ -828,7 +828,7 @@ class EmulatorApp {
       if (stepped) {
         this.drawFrame();
         if (this.netplay.connected) {
-          $('net-ping').textContent = `${this.netplay.rttMs} MS / ${this.netplay.rollbackCount} RB`;
+          $('net-ping').textContent = `${this.netplay.rttMs} MS • ${this.netplay.getTransportLabel()} • ${this.netplay.rollbackCount} RB`;
         }
         if (this.inspectorOpen) this.updateInspector();
         this.frameCounterForSram++;
