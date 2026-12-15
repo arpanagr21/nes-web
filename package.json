@@ -1,0 +1,13 @@
+{
+  "name": "moj-masti-nes",
+  "version": "1.0.0",
+  "description": "Browser-based NES emulator built from scratch with native IndexedDB saves, save states, and Web Audio APU.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
