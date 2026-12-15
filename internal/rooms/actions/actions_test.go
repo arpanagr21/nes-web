@@ -159,7 +159,7 @@ func TestActionsUnitAndRoomFlow(t *testing.T) {
 	}
 
 	wsBase := srv.URL + "/ws?room=" + httpRoom.Code + "&t=" + httpRoom.Token + "&crc=cafe1234"
-	c1, br1 := dialTestWS(t, wsBase+"&pk=playeronekey1")
+	c1, br1 := dialTestWS(t, wsBase+"&ht="+httpRoom.HostToken+"&pk=playeronekey1")
 	defer c1.Close()
 	info1 := readServerBinary(t, br1)
 	if info1[0] != repository.MsgRoomInfo || info1[1] != 0 || info1[3] != 1 || info1[4] != 0 {
@@ -168,7 +168,10 @@ func TestActionsUnitAndRoomFlow(t *testing.T) {
 
 	c2, br2 := dialTestWS(t, wsBase+"&pk=playertwokey2")
 	defer c2.Close()
-	_ = readServerBinary(t, br2)
+	info2 := readServerBinary(t, br2)
+	if info2[0] != repository.MsgRoomInfo || info2[1] != 1 {
+		t.Fatalf("expected guest to get slot 1, got %v", info2)
+	}
 
 	// Spoof check: P2 sends slot 0, server enforces slot 1
 	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -203,7 +206,7 @@ func TestActionsUnitAndRoomFlow(t *testing.T) {
 		t.Fatal("P2 not promoted to authoritySlot 1")
 	}
 
-	c1b, br1b := dialTestWS(t, wsBase+"&pk=playeronekey1")
+	c1b, br1b := dialTestWS(t, wsBase+"&ht="+httpRoom.HostToken+"&pk=playeronekey1")
 	defer c1b.Close()
 	_ = c1b.SetReadDeadline(time.Now().Add(2 * time.Second))
 	info1b := readServerBinary(t, br1b)

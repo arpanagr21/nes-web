@@ -42,6 +42,7 @@ func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dt
 	return &dto.CreateRoomResponse{
 		Code:       room.Code,
 		Token:      room.Token,
+		HostToken:  room.HostToken,
 		Crc32:      room.Crc32,
 		MaxPlayers: repository.MaxPlayersPerRoom,
 	}, nil

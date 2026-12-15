@@ -139,6 +139,7 @@ class EmulatorApp {
     });
     this.currentRoomCode = '';
     this.currentRoomToken = '';
+    this.currentHostToken = '';
     this.pendingInvite = null;
 
     this.bindUI();
@@ -558,8 +559,9 @@ class EmulatorApp {
       const data = await resp.json();
       this.currentRoomCode = data.code;
       this.currentRoomToken = data.token;
+      this.currentHostToken = data.hostToken || '';
       this.updateShareLink();
-      this.connectToRoom(data.code, data.token);
+      this.connectToRoom(data.code, data.token, this.currentHostToken);
       this.showToast(`Room ${data.code} ready! Share invite link`);
     } catch (err) {
       this.showToast(`Room error: ${err.message}`);
@@ -597,12 +599,16 @@ class EmulatorApp {
     }
     this.currentRoomCode = room;
     this.currentRoomToken = token;
+    this.currentHostToken = '';
     this.updateShareLink();
-    this.connectToRoom(room, token);
+    this.connectToRoom(room, token, '');
   }
 
-  connectToRoom(room, token) {
-    const q = `/ws?room=${encodeURIComponent(room)}&t=${encodeURIComponent(token)}&crc=${encodeURIComponent(this.currentCrc)}`;
+  connectToRoom(room, token, hostToken = '') {
+    let q = `/ws?room=${encodeURIComponent(room)}&t=${encodeURIComponent(token)}&crc=${encodeURIComponent(this.currentCrc)}`;
+    if (hostToken) {
+      q += `&ht=${encodeURIComponent(hostToken)}`;
+    }
     this.netplay.inputDelay = Number($('sel-input-delay').value) || 0;
     this.netplay.connect({ wsUrl: this.getRelayWsUrl(q) });
     $('net-state').textContent = 'CONNECTING...';
@@ -612,6 +618,7 @@ class EmulatorApp {
     this.netplay.disconnect();
     this.currentRoomCode = '';
     this.currentRoomToken = '';
+    this.currentHostToken = '';
     this.syncInputs();
   }
 

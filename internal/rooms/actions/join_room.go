@@ -55,6 +55,7 @@ func (a *JoinRoomAction) Handler() http.HandlerFunc {
 		in := dto.JoinRoomRequest{
 			Room:      q.Get("room"),
 			Token:     q.Get("t"),
+			HostToken: q.Get("ht"),
 			Crc32:     q.Get("crc"),
 			PlayerKey: q.Get("pk"),
 		}
@@ -67,6 +68,6 @@ func (a *JoinRoomAction) Handler() http.HandlerFunc {
 		if err != nil {
 			return
 		}
-		a.store.ServeClient(room, conn, in.PlayerKey)
+		a.store.ServeClient(room, conn, in.PlayerKey, in.HostToken)
 	}
 }

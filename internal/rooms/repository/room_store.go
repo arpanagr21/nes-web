@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -16,12 +17,12 @@ const (
 	MaxRooms           = 250
 	MaxPlayersPerRoom  = 4
 	MaxWSFrameBytes    = 32768
-	MaxMsgsPerSec      = 240
-	SendQueueSize      = 48
-	ReadTimeout        = 25 * time.Second
+	MaxMsgsPerSec      = 600 // Supports 120Hz bursts + rollback catch-up
+	SendQueueSize      = 512 // ~8.5s buffer at 60fps so brief tab pauses never drop
+	ReadTimeout        = 45 * time.Second
 	PingInterval       = 10 * time.Second
-	SlotGracePeriod    = 25 * time.Second
-	IdleRoomExpiration = 90 * time.Second
+	SlotGracePeriod    = 30 * time.Second
+	IdleRoomExpiration = 120 * time.Second
 )
 
 const (
@@ -78,6 +79,7 @@ type Room struct {
 	mu            sync.Mutex
 	Code          string
 	Token         string
+	HostToken     string
 	Crc32         string
 	FourScore     bool
 	CreatedAt     time.Time
@@ -149,6 +151,10 @@ func (s *RoomStore) Create(crc string, customCode string, fourScore bool) (*Room
 	if err != nil {
 		return nil, err
 	}
+	hostToken, err := randomTokenHex(16)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 
 	s.mu.Lock()
@@ -182,6 +188,7 @@ func (s *RoomStore) Create(crc string, customCode string, fourScore bool) (*Room
 	room := &Room{
 		Code:         code,
 		Token:        token,
+		HostToken:    hostToken,
 		Crc32:        crc,
 		FourScore:    fourScore,
 		CreatedAt:    now,
@@ -207,8 +214,9 @@ func (s *RoomStore) ValidateJoin(code, token, crc string) (*Room, error) {
 	return room, nil
 }
 
-func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey string) {
+func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey, hostToken string) {
 	playerKey := sanitizePlayerKey(rawPlayerKey)
+	isHost := hostToken != "" && subtle.ConstantTimeCompare([]byte(hostToken), []byte(room.HostToken)) == 1
 	client := &Client{
 		store:     s,
 		room:      room,
@@ -224,22 +232,32 @@ func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey string) 
 
 	room.mu.Lock()
 	assigned := -1
-	if playerKey != "" {
-		for i := 0; i < MaxPlayersPerRoom; i++ {
-			if room.reservedKeys[i] == playerKey && (room.players[i] != nil || now.Before(room.reservedUntil[i])) {
-				assigned = i
-				if room.players[i] != nil {
-					staleOld = room.players[i]
+
+	if isHost {
+		// Host ALWAYS owns Slot 0 (P1)
+		assigned = 0
+		if room.players[0] != nil {
+			staleOld = room.players[0]
+		}
+	} else {
+		// Guests ONLY use Slots 1..3 (P2..P4), never Slot 0 (P1)
+		if playerKey != "" {
+			for i := 1; i < MaxPlayersPerRoom; i++ {
+				if room.reservedKeys[i] == playerKey && (room.players[i] != nil || now.Before(room.reservedUntil[i])) {
+					assigned = i
+					if room.players[i] != nil {
+						staleOld = room.players[i]
+					}
+					break
 				}
-				break
 			}
 		}
-	}
-	if assigned == -1 {
-		for i := 0; i < MaxPlayersPerRoom; i++ {
-			if room.players[i] == nil && (room.reservedKeys[i] == "" || now.After(room.reservedUntil[i])) {
-				assigned = i
-				break
+		if assigned == -1 {
+			for i := 1; i < MaxPlayersPerRoom; i++ {
+				if room.players[i] == nil && (room.reservedKeys[i] == "" || now.After(room.reservedUntil[i])) {
+					assigned = i
+					break
+				}
 			}
 		}
 	}
@@ -334,6 +352,7 @@ func (c *Client) readPump() {
 	for {
 		msg, err := c.ws.ReadBinary(MaxWSFrameBytes, ReadTimeout)
 		if err != nil {
+			slog.Info("ws read closed", "room", c.room.Code, "slot", c.slot, "err", err)
 			return
 		}
 		now := time.Now()
@@ -343,6 +362,7 @@ func (c *Client) readPump() {
 		}
 		msgCount++
 		if msgCount > MaxMsgsPerSec {
+			slog.Warn("ws rate limit exceeded", "room", c.room.Code, "slot", c.slot, "msgsPerSec", msgCount)
 			return
 		}
 		if len(msg) > 0 {
