@@ -2,6 +2,7 @@ import { NES } from '../nes/nes.js';
 import { Button } from '../nes/controller.js';
 import { NES_PALETTE } from '../nes/ppu.js';
 import { createBuiltInMazeRom } from '../nes/demo-rom.js';
+import { NetplayClient } from '../nes/netplay.js';
 import { SmolStorage, formatBytes } from './storage.js';
 
 const SAVE_SLOTS = [1, 2, 3, 4];
@@ -121,12 +122,27 @@ class EmulatorApp {
     this.frameCounterForSram = 0;
     this.toastTimer = null;
 
-    // Input bitmasks (combining Keyboard + Virtual Touch Pad + Physical Gamepads 1 & 2)
-    this.keyboardMask = [0, 0];
+    // Input bitmasks (combining Keyboard + Virtual Touch Pad + Physical Gamepads 1..4)
+    this.keyboardMask = [0, 0, 0, 0];
     this.virtualMask = 0;
-    this.gamepadMask = [0, 0];
+    this.gamepadMask = [0, 0, 0, 0];
+    this.localInputMask = 0;
+
+    this.netplay = new NetplayClient(this.nes, {
+      onStatus: (status) => this.handleNetStatus(status),
+      onRoomInfo: (info) => this.handleRoomInfo(info),
+      onError: (msg) => this.showToast(msg),
+      onReset: () => {
+        this.audio.clear();
+        this.showToast('Host reset console');
+      },
+    });
+    this.currentRoomCode = '';
+    this.currentRoomToken = '';
+    this.pendingInvite = null;
 
     this.bindUI();
+    this.checkInviteInUrl();
     this.autoShowTouchPad();
     this.refreshStorageUI();
     this.renderSaveSlots([]);
@@ -145,11 +161,14 @@ class EmulatorApp {
 
   syncInputs() {
     const p1 = this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0];
-    const p2 = this.keyboardMask[1] | this.gamepadMask[1];
-    for (let b = 0; b < 8; b++) {
-      this.nes.setControllerButton(1, b, (p1 & (1 << b)) !== 0);
-      this.nes.setControllerButton(2, b, (p2 & (1 << b)) !== 0);
+    this.localInputMask = p1;
+    if (this.netplay.connected) {
+      return;
     }
+    this.nes.setControllerMask(1, p1);
+    this.nes.setControllerMask(2, this.keyboardMask[1] | this.gamepadMask[1]);
+    this.nes.setControllerMask(3, this.keyboardMask[2] | this.gamepadMask[2]);
+    this.nes.setControllerMask(4, this.keyboardMask[3] | this.gamepadMask[3]);
   }
 
   showToast(msg) {
@@ -226,6 +245,35 @@ class EmulatorApp {
         document.exitFullscreen?.();
       }
     });
+
+    // Four Score & Online Netplay UI
+    $('chk-fourscore').addEventListener('change', (e) => {
+      const enabled = e.target.checked;
+      this.nes.setFourScore(enabled);
+      $('chk-net-fourscore').checked = enabled;
+      if (this.netplay.connected && this.netplay.mySlot === 0) {
+        this.netplay.sendFourScore(enabled);
+      }
+      this.showToast(enabled ? '4P Four Score Enabled' : '2P Standard Mode');
+    });
+
+    $('chk-net-fourscore').addEventListener('change', (e) => {
+      const enabled = e.target.checked;
+      $('chk-fourscore').checked = enabled;
+      this.nes.setFourScore(enabled);
+      if (this.netplay.connected && this.netplay.mySlot === 0) {
+        this.netplay.sendFourScore(enabled);
+      }
+    });
+
+    $('sel-input-delay').addEventListener('change', (e) => {
+      this.netplay.inputDelay = Number(e.target.value) || 0;
+    });
+
+    $('btn-host-room').addEventListener('click', () => this.hostRoom());
+    $('btn-join-room').addEventListener('click', () => this.joinFromInput());
+    $('btn-leave-room').addEventListener('click', () => this.leaveRoom());
+    $('btn-copy-invite').addEventListener('click', () => this.copyInviteLink());
 
     // Video options
     $('chk-crt').addEventListener('change', (e) => {
@@ -416,15 +464,15 @@ class EmulatorApp {
       el.addEventListener('mouseleave', release);
     });
 
-    // Gamepad API notifications (supports P1 & P2 local multiplayer)
+    // Gamepad API notifications (supports P1..P4 local multiplayer)
     const updatePadBanner = () => {
       const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
       if (pads.length === 0) {
         $('gamepad-status').textContent = 'GAMEPAD: PLUG IN USB / BLUETOOTH PAD & PRESS A BUTTON.';
       } else {
         $('gamepad-status').textContent = pads
-          .slice(0, 2)
-          .map((p, idx) => `P${idx + 1}: ${p.id.slice(0, 32)}`)
+          .slice(0, 4)
+          .map((p, idx) => `P${idx + 1}: ${p.id.slice(0, 22)}`)
           .join(' • ');
       }
     };
@@ -451,13 +499,157 @@ class EmulatorApp {
 
   pollGamepad() {
     const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
-    const next0 = this.readPadMask(pads[0]);
-    const next1 = this.readPadMask(pads[1]);
-    if (next0 !== this.gamepadMask[0] || next1 !== this.gamepadMask[1]) {
-      this.gamepadMask[0] = next0;
-      this.gamepadMask[1] = next1;
-      this.syncInputs();
+    let changed = false;
+    for (let i = 0; i < 4; i++) {
+      const next = this.readPadMask(pads[i]);
+      if (next !== this.gamepadMask[i]) {
+        this.gamepadMask[i] = next;
+        changed = true;
+      }
     }
+    if (changed) this.syncInputs();
+  }
+
+  getRelayHttpBase() {
+    const raw = $('net-server-url').value.trim();
+    if (!raw) return window.location.origin;
+    return raw.replace(/\/+$/, '');
+  }
+
+  getRelayWsUrl(pathAndQuery) {
+    const base = this.getRelayHttpBase();
+    const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    return `${wsBase}${pathAndQuery}`;
+  }
+
+  checkInviteInUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const room = params.get('room');
+    const token = params.get('t');
+    if (room && token) {
+      this.pendingInvite = { room: room.toUpperCase(), token };
+      $('net-invite-input').value = `${room.toUpperCase()}:${token}`;
+      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      document.querySelector('.tab[data-tab="online"]')?.classList.add('active');
+      $('tab-online')?.classList.add('active');
+      this.showToast(`Invite ${room.toUpperCase()} ready — boot matching ROM to join!`);
+    }
+  }
+
+  async hostRoom() {
+    if (!this.running || !this.currentCrc) {
+      this.showToast('Boot a ROM first!');
+      return;
+    }
+    try {
+      const fourScore = $('chk-net-fourscore').checked;
+      const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ crc32: this.currentCrc, fourScore }),
+      });
+      if (!resp.ok) {
+        const msg = await resp.text();
+        throw new Error(msg || `HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      this.currentRoomCode = data.code;
+      this.currentRoomToken = data.token;
+      this.connectToRoom(data.code, data.token);
+      this.showToast(`Room ${data.code} created! Copy invite link`);
+    } catch (err) {
+      this.showToast(`Relay error: ${err.message}`);
+    }
+  }
+
+  joinFromInput() {
+    if (!this.running || !this.currentCrc) {
+      this.showToast('Boot the matching ROM first!');
+      return;
+    }
+    const raw = $('net-invite-input').value.trim();
+    if (!raw) return;
+
+    let room = '';
+    let token = '';
+    try {
+      if (raw.includes('http') || raw.includes('?')) {
+        const u = new URL(raw, window.location.origin);
+        room = (u.searchParams.get('room') || '').toUpperCase();
+        token = u.searchParams.get('t') || '';
+      } else if (raw.includes(':')) {
+        const [r, t] = raw.split(':');
+        room = (r || '').trim().toUpperCase();
+        token = (t || '').trim();
+      }
+    } catch {
+      // fall through
+    }
+    if (!room || !token) {
+      this.showToast('Invalid invite (need URL or ROOM:TOKEN)');
+      return;
+    }
+    this.currentRoomCode = room;
+    this.currentRoomToken = token;
+    this.connectToRoom(room, token);
+  }
+
+  connectToRoom(room, token) {
+    const q = `/ws?room=${encodeURIComponent(room)}&t=${encodeURIComponent(token)}&crc=${encodeURIComponent(this.currentCrc)}`;
+    this.netplay.inputDelay = Number($('sel-input-delay').value) || 0;
+    this.netplay.connect({ wsUrl: this.getRelayWsUrl(q) });
+    $('net-state').textContent = 'CONNECTING...';
+  }
+
+  leaveRoom() {
+    this.netplay.disconnect();
+    this.currentRoomCode = '';
+    this.currentRoomToken = '';
+    this.syncInputs();
+  }
+
+  copyInviteLink() {
+    if (!this.currentRoomCode || !this.currentRoomToken) return;
+    const url = `${window.location.origin}/?room=${encodeURIComponent(this.currentRoomCode)}&t=${encodeURIComponent(this.currentRoomToken)}`;
+    navigator.clipboard?.writeText(url);
+    this.showToast(`Copied invite for ${this.currentRoomCode}!`);
+  }
+
+  handleNetStatus(status) {
+    const isOnline = status === 'connected' || status === 'synced';
+    $('btn-host-room').classList.toggle('hidden', isOnline);
+    $('btn-leave-room').classList.toggle('hidden', !isOnline);
+    $('btn-copy-invite').classList.toggle('hidden', !isOnline);
+    $('net-state').textContent = status.toUpperCase();
+
+    if (!isOnline) {
+      $('net-slot').textContent = '-';
+      $('net-ping').textContent = '-';
+      this.renderNetPlayers(0, -1);
+    } else if (status === 'synced') {
+      this.showToast('Synced with Host!');
+    }
+  }
+
+  handleRoomInfo({ mySlot, playerMask, fourScore }) {
+    $('net-state').textContent = `ROOM ${this.currentRoomCode}`;
+    $('net-slot').textContent = `P${mySlot + 1}${mySlot === 0 ? ' (HOST)' : ''}`;
+    $('chk-net-fourscore').checked = fourScore;
+    $('chk-fourscore').checked = fourScore;
+    $('chk-net-fourscore').disabled = mySlot !== 0;
+    this.renderNetPlayers(playerMask, mySlot);
+  }
+
+  renderNetPlayers(mask, mySlot) {
+    const els = $('net-players').querySelectorAll('.p-badge');
+    els.forEach((el, i) => {
+      const joined = (mask & (1 << i)) !== 0;
+      const isYou = i === mySlot;
+      el.classList.toggle('joined', joined);
+      el.classList.toggle('you', isYou);
+      el.textContent = isYou ? `P${i + 1}*` : `P${i + 1}`;
+    });
   }
 
   async launchDemoRom() {
@@ -514,8 +706,16 @@ class EmulatorApp {
     $('boot-overlay').classList.add('hidden');
     $('rom-title').textContent = name;
     $('rom-meta').textContent = `${cart.mapperName} • #${cart.crc32}`;
-    for (const id of ['btn-pause', 'btn-reset', 'btn-turbo', 'btn-qsave', 'btn-qload', 'btn-export-sram', 'btn-step-inst', 'btn-step-frame']) {
+    for (const id of ['btn-pause', 'btn-reset', 'btn-turbo', 'btn-qsave', 'btn-qload', 'btn-export-sram', 'btn-step-inst', 'btn-step-frame', 'btn-host-room']) {
       $(id).disabled = false;
+    }
+
+    if (this.pendingInvite && !this.netplay.connected) {
+      const inv = this.pendingInvite;
+      this.pendingInvite = null;
+      this.currentRoomCode = inv.room;
+      this.currentRoomToken = inv.token;
+      this.connectToRoom(inv.room, inv.token);
     }
 
     this.running = true;
@@ -546,8 +746,15 @@ class EmulatorApp {
 
   resetConsole() {
     if (!this.running) return;
+    if (this.netplay.connected && this.netplay.mySlot !== 0) {
+      this.showToast('Only Host (P1) can reset online room');
+      return;
+    }
     this.audio.clear();
     this.nes.reset(false);
+    if (this.netplay.connected && this.netplay.mySlot === 0) {
+      this.netplay.sendReset();
+    }
     this.paused = false;
     $('btn-pause').textContent = 'PAUSE';
     this.updateStatusDot();
@@ -569,12 +776,17 @@ class EmulatorApp {
 
       const dt = Math.min(50, now - this.lastFrameTime);
       this.lastFrameTime = now;
-      this.accumulatorMs += dt * (this.turbo ? 2 : 1);
+      const speedMult = this.netplay.connected ? 1 : (this.turbo ? 2 : 1);
+      this.accumulatorMs += dt * speedMult;
 
       let stepped = false;
       let loops = 0;
       while (this.accumulatorMs >= STEP_MS && loops < 4) {
-        this.nes.stepFrame();
+        if (this.netplay.connected) {
+          this.netplay.stepFrame(this.localInputMask);
+        } else {
+          this.nes.stepFrame(true);
+        }
         const samples = this.nes.consumeAudioSamples();
         this.audio.pushSamples(samples);
         this.accumulatorMs -= STEP_MS;
@@ -584,6 +796,9 @@ class EmulatorApp {
 
       if (stepped) {
         this.drawFrame();
+        if (this.netplay.connected) {
+          $('net-ping').textContent = `${this.netplay.rttMs} MS / ${this.netplay.rollbackCount} RB`;
+        }
         if (this.inspectorOpen) this.updateInspector();
         this.frameCounterForSram++;
         if (this.frameCounterForSram >= 120) {

@@ -149,6 +149,7 @@
           <div class="tabs">
             <button class="tab active" data-tab="saves">SAVES</button>
             <button class="tab" data-tab="library">ROMS</button>
+            <button class="tab" data-tab="online">ONLINE</button>
             <button class="tab" data-tab="controls">CONFIG</button>
           </div>
 
@@ -200,6 +201,62 @@
             </div>
           </div>
 
+          <!-- Tab: Online 4P Netplay -->
+          <div class="tab-panel" id="tab-online">
+            <div class="panel-header">
+              <div>
+                <h3>4P ROLLBACK NETPLAY</h3>
+                <p class="muted">INPUT-ONLY BINARY WS • ZERO ROM UPLOAD</p>
+              </div>
+            </div>
+
+            <div class="net-box">
+              <label class="net-field">
+                <span>RELAY SERVER URL</span>
+                <input type="text" id="net-server-url" placeholder="Same-origin (Go binary)" />
+              </label>
+
+              <div class="net-actions">
+                <button class="btn btn-primary btn-sm" id="btn-host-room" disabled>HOST ROOM</button>
+                <button class="btn btn-danger btn-sm hidden" id="btn-leave-room">LEAVE</button>
+                <button class="btn btn-gold btn-sm hidden" id="btn-copy-invite">COPY INVITE</button>
+              </div>
+
+              <div class="net-join-row">
+                <input type="text" id="net-invite-input" placeholder="Paste invite link or ROOM:TOKEN" />
+                <button class="btn btn-secondary btn-sm" id="btn-join-room">JOIN</button>
+              </div>
+            </div>
+
+            <div class="net-status-box" id="net-status-box">
+              <div class="net-stat-row"><span>STATUS</span><strong id="net-state">OFFLINE</strong></div>
+              <div class="net-stat-row"><span>YOUR SLOT</span><strong id="net-slot">-</strong></div>
+              <div class="net-stat-row"><span>PING / RB</span><strong id="net-ping">-</strong></div>
+              <div class="net-players" id="net-players">
+                <span class="p-badge">P1</span>
+                <span class="p-badge">P2</span>
+                <span class="p-badge">P3</span>
+                <span class="p-badge">P4</span>
+              </div>
+            </div>
+
+            <div class="net-opts">
+              <label class="toggle-row">
+                <input type="checkbox" id="chk-net-fourscore" />
+                <span>4-PLAYER FOUR SCORE MODE</span>
+              </label>
+              <label class="net-delay-row">
+                <span>INPUT DELAY</span>
+                <select id="sel-input-delay">
+                  <option value="0">0 FRAMES</option>
+                  <option value="1">1 FRAME (16MS)</option>
+                  <option value="2" selected>2 FRAMES (33MS)</option>
+                  <option value="3">3 FRAMES (50MS)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
           <!-- Tab: Controls & Video -->
           <div class="tab-panel" id="tab-controls">
             <h3>PLAYER 1 KEYS</h3>
@@ -217,7 +274,11 @@
               GAMEPAD: PLUG IN USB / BLUETOOTH PAD &amp; PRESS A BUTTON.
             </div>
 
-            <h3 style="margin-top: 16px;">CRT DISPLAY</h3>
+            <h3 style="margin-top: 16px;">DISPLAY &amp; PORTS</h3>
+            <label class="toggle-row">
+              <input type="checkbox" id="chk-fourscore" />
+              <span>LOCAL 4-PLAYER FOUR SCORE</span>
+            </label>
             <label class="toggle-row">
               <input type="checkbox" id="chk-crt" checked />
               <span>CRT SCANLINE FILTER</span>
