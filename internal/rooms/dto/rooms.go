@@ -2,6 +2,7 @@ package dto
 
 type CreateRoomRequest struct {
 	Crc32     string `json:"crc32"`
+	Code      string `json:"code,omitempty"`
 	FourScore bool   `json:"fourScore"`
 }
 

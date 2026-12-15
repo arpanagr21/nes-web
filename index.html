@@ -211,10 +211,15 @@
             </div>
 
             <div class="net-box">
-              <div class="net-actions">
-                <button class="btn btn-primary btn-sm" id="btn-host-room" disabled>HOST ROOM</button>
-                <button class="btn btn-danger btn-sm hidden" id="btn-leave-room">LEAVE</button>
-                <button class="btn btn-gold btn-sm hidden" id="btn-copy-invite">COPY INVITE</button>
+              <div class="net-host-row">
+                <input type="text" id="net-custom-code" maxlength="12" placeholder="Room name (optional, e.g. MOJ1)" />
+                <button class="btn btn-primary btn-sm" id="btn-host-room">HOST ROOM</button>
+              </div>
+
+              <div class="net-share-row hidden" id="net-share-row">
+                <input type="text" id="net-share-link" readonly />
+                <button class="btn btn-gold btn-sm" id="btn-copy-invite">COPY</button>
+                <button class="btn btn-danger btn-sm" id="btn-leave-room">LEAVE</button>
               </div>
 
               <div class="net-join-row">

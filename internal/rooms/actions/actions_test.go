@@ -123,9 +123,14 @@ func TestActionsUnitAndRoomFlow(t *testing.T) {
 		t.Fatalf("expected INVALID_CRC32 AppError, got %v", err)
 	}
 
-	created, err := application.Rooms.Create.Run(ctx, dto.CreateRoomRequest{Crc32: "deadbeef", FourScore: true})
-	if err != nil {
-		t.Fatal(err)
+	created, err := application.Rooms.Create.Run(ctx, dto.CreateRoomRequest{Crc32: "deadbeef", Code: "moj1", FourScore: true})
+	if err != nil || created.Code != "MOJ1" {
+		t.Fatalf("expected custom room MOJ1, got %+v err=%v", created, err)
+	}
+	if _, err := application.Rooms.Create.Run(ctx, dto.CreateRoomRequest{Crc32: "deadbeef", Code: "MOJ1"}); err == nil {
+		t.Fatal("expected ROOM_TAKEN conflict error")
+	} else if appErr, ok := response.AsAppError(err); !ok || appErr.Code != "ROOM_TAKEN" {
+		t.Fatalf("expected ROOM_TAKEN, got %v", err)
 	}
 	health, err := application.Rooms.Health.Run(ctx)
 	if err != nil || health.ActiveRooms != 1 {

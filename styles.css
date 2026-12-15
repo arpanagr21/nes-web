@@ -1220,7 +1220,7 @@ kbd {
   margin-bottom: 8px;
 }
 
-.net-field input, .net-join-row input, .net-delay-row select {
+.net-field input, .net-host-row input, .net-share-row input, .net-join-row input, .net-delay-row select {
   width: 100%;
   background: #070810;
   border: 2px solid #3c4368;
@@ -1230,11 +1230,23 @@ kbd {
   padding: 6px 8px;
 }
 
-.net-actions {
-  display: flex;
+.net-host-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
   gap: 6px;
-  flex-wrap: wrap;
   margin-bottom: 8px;
+}
+
+.net-share-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.net-share-row input {
+  color: var(--gold);
+  border-color: var(--gold);
 }
 
 .net-join-row {

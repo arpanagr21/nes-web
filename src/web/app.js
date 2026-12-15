@@ -536,37 +536,42 @@ class EmulatorApp {
 
   async hostRoom() {
     if (!this.running || !this.currentCrc) {
-      this.showToast('Boot a ROM first!');
-      return;
+      await this.launchDemoRom();
     }
     try {
       const fourScore = $('chk-net-fourscore').checked;
+      const customCode = $('net-custom-code').value.trim();
       const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ crc32: this.currentCrc, fourScore }),
+        body: JSON.stringify({ crc32: this.currentCrc, code: customCode, fourScore }),
       });
       if (!resp.ok) {
-        const msg = await resp.text();
-        throw new Error(msg || `HTTP ${resp.status}`);
+        const text = await resp.text();
+        let errMsg = text;
+        try {
+          const parsed = JSON.parse(text);
+          errMsg = parsed?.error?.message || text;
+        } catch {}
+        throw new Error(errMsg || `HTTP ${resp.status}`);
       }
       const data = await resp.json();
       this.currentRoomCode = data.code;
       this.currentRoomToken = data.token;
+      this.updateShareLink();
       this.connectToRoom(data.code, data.token);
-      this.showToast(`Room ${data.code} created! Copy invite link`);
+      this.showToast(`Room ${data.code} ready! Share invite link`);
     } catch (err) {
-      this.showToast(`Relay error: ${err.message}`);
+      this.showToast(`Room error: ${err.message}`);
     }
   }
 
-  joinFromInput() {
-    if (!this.running || !this.currentCrc) {
-      this.showToast('Boot the matching ROM first!');
+  async joinFromInput() {
+    const raw = $('net-invite-input').value.trim();
+    if (!raw) {
+      this.showToast('Paste an invite link or ROOM:TOKEN first');
       return;
     }
-    const raw = $('net-invite-input').value.trim();
-    if (!raw) return;
 
     let room = '';
     let token = '';
@@ -587,8 +592,12 @@ class EmulatorApp {
       this.showToast('Invalid invite (need URL or ROOM:TOKEN)');
       return;
     }
+    if (!this.running || !this.currentCrc) {
+      await this.launchDemoRom();
+    }
     this.currentRoomCode = room;
     this.currentRoomToken = token;
+    this.updateShareLink();
     this.connectToRoom(room, token);
   }
 
@@ -606,26 +615,40 @@ class EmulatorApp {
     this.syncInputs();
   }
 
+  getInviteUrl() {
+    if (!this.currentRoomCode || !this.currentRoomToken) return '';
+    return `${window.location.origin}/?room=${encodeURIComponent(this.currentRoomCode)}&t=${encodeURIComponent(this.currentRoomToken)}`;
+  }
+
+  updateShareLink() {
+    const url = this.getInviteUrl();
+    $('net-share-link').value = url;
+  }
+
   copyInviteLink() {
-    if (!this.currentRoomCode || !this.currentRoomToken) return;
-    const url = `${window.location.origin}/?room=${encodeURIComponent(this.currentRoomCode)}&t=${encodeURIComponent(this.currentRoomToken)}`;
+    const url = this.getInviteUrl();
+    if (!url) return;
     navigator.clipboard?.writeText(url);
+    $('net-share-link').select();
     this.showToast(`Copied invite for ${this.currentRoomCode}!`);
   }
 
   handleNetStatus(status) {
     const active = status === 'connected' || status === 'synced' || status === 'reconnecting';
-    $('btn-host-room').classList.toggle('hidden', active);
-    $('btn-leave-room').classList.toggle('hidden', !active);
-    $('btn-copy-invite').classList.toggle('hidden', !active);
+    $('net-host-row')?.classList.toggle('hidden', active);
+    $('btn-host-room').parentElement?.classList.toggle('hidden', active);
+    $('net-share-row').classList.toggle('hidden', !active);
     $('net-state').textContent = status.toUpperCase();
 
     if (!active) {
       $('net-slot').textContent = '-';
       $('net-ping').textContent = '-';
       this.renderNetPlayers(0, -1);
-    } else if (status === 'synced') {
-      this.showToast('Auto-synced room state!');
+    } else {
+      this.updateShareLink();
+      if (status === 'synced') {
+        this.showToast('Auto-synced room state!');
+      }
     }
   }
 
@@ -704,7 +727,7 @@ class EmulatorApp {
     $('boot-overlay').classList.add('hidden');
     $('rom-title').textContent = name;
     $('rom-meta').textContent = `${cart.mapperName} • #${cart.crc32}`;
-    for (const id of ['btn-pause', 'btn-reset', 'btn-turbo', 'btn-qsave', 'btn-qload', 'btn-export-sram', 'btn-step-inst', 'btn-step-frame', 'btn-host-room']) {
+    for (const id of ['btn-pause', 'btn-reset', 'btn-turbo', 'btn-qsave', 'btn-qload', 'btn-export-sram', 'btn-step-inst', 'btn-step-frame']) {
       $(id).disabled = false;
     }
 

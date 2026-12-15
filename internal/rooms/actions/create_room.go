@@ -25,10 +25,17 @@ func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dt
 	if !isValidCrc32Hex(crc) {
 		return nil, response.BadRequest("INVALID_CRC32", "crc32 must be 8 hex characters")
 	}
-	room, err := a.store.Create(crc, in.FourScore)
+	customCode := strings.ToUpper(strings.TrimSpace(in.Code))
+	if customCode != "" && !isValidRoomCode(customCode) {
+		return nil, response.BadRequest("INVALID_ROOM_CODE", "Room name must be 3-12 letters, digits, - or _")
+	}
+	room, err := a.store.Create(crc, customCode, in.FourScore)
 	if err != nil {
 		if errors.Is(err, repository.ErrRoomLimit) {
 			return nil, response.ServiceUnavailable("ROOM_LIMIT", "Server room limit reached")
+		}
+		if errors.Is(err, repository.ErrRoomTaken) {
+			return nil, response.Conflict("ROOM_TAKEN", "That room name is already active")
 		}
 		return nil, err
 	}
@@ -53,6 +60,20 @@ func (a *CreateRoomAction) Handler() http.HandlerFunc {
 		out, err := a.Run(r.Context(), in)
 		response.Respond(w, r, out, err)
 	}
+}
+
+func isValidRoomCode(s string) bool {
+	if len(s) < 3 || len(s) > 12 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func isValidCrc32Hex(s string) bool {

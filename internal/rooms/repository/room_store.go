@@ -41,6 +41,7 @@ const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 var (
 	ErrRoomLimit    = errors.New("server room limit reached")
+	ErrRoomTaken    = errors.New("room code already in use")
 	ErrRoomNotFound = errors.New("room not found")
 	ErrBadToken     = errors.New("invalid room token")
 	ErrCrcMismatch  = errors.New("rom crc32 mismatch")
@@ -143,7 +144,7 @@ func (s *RoomStore) Count() int {
 	return len(s.rooms)
 }
 
-func (s *RoomStore) Create(crc string, fourScore bool) (*Room, error) {
+func (s *RoomStore) Create(crc string, customCode string, fourScore bool) (*Room, error) {
 	token, err := randomTokenHex(16)
 	if err != nil {
 		return nil, err
@@ -157,15 +158,21 @@ func (s *RoomStore) Create(crc string, fourScore bool) (*Room, error) {
 		return nil, ErrRoomLimit
 	}
 
-	var code string
-	for tries := 0; tries < 8; tries++ {
-		candidate, err := randomCode(4)
-		if err != nil {
-			return nil, err
+	code := strings.ToUpper(strings.TrimSpace(customCode))
+	if code != "" {
+		if _, exists := s.rooms[code]; exists {
+			return nil, ErrRoomTaken
 		}
-		if _, exists := s.rooms[candidate]; !exists {
-			code = candidate
-			break
+	} else {
+		for tries := 0; tries < 8; tries++ {
+			candidate, err := randomCode(4)
+			if err != nil {
+				return nil, err
+			}
+			if _, exists := s.rooms[candidate]; !exists {
+				code = candidate
+				break
+			}
 		}
 	}
 	if code == "" {
