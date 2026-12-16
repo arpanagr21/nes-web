@@ -142,6 +142,7 @@ class EmulatorApp {
         this.showToast('Host reset console');
       },
       onJoinRequest: (req) => this.handleIncomingJoinRequest(req),
+      onRomReceived: (rom) => this.handleP2PRomReceived(rom),
     });
     this.currentRoomCode = '';
     this.currentRoomToken = '';
@@ -584,13 +585,16 @@ class EmulatorApp {
     const room = params.get('room');
     const token = params.get('t');
     if (room && token) {
-      this.pendingInvite = { room: room.toUpperCase(), token };
       $('net-invite-input').value = `${room.toUpperCase()}:${token}`;
       document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
       document.querySelector('.tab[data-tab="online"]')?.classList.add('active');
       $('tab-online')?.classList.add('active');
-      this.showToast(`Invite ${room.toUpperCase()} ready — boot matching ROM to join!`);
+      this.currentRoomCode = room.toUpperCase();
+      this.currentRoomToken = token;
+      this.currentHostToken = '';
+      this.connectToRoom(this.currentRoomCode, token, '', this.currentCrc || 'pending');
+      this.showToast(`Joining ${room.toUpperCase()} — syncing ROM P2P...`);
     }
   }
 
@@ -668,24 +672,22 @@ class EmulatorApp {
       return;
     }
     this.pendingInvite = null;
-    if (!this.running || !this.currentCrc) {
-      await this.launchDemoRom();
-    }
     this.currentRoomCode = room;
     this.currentRoomToken = token;
     this.currentHostToken = '';
     this.updateShareLink();
-    this.connectToRoom(room, token, '');
+    this.connectToRoom(room, token, '', this.currentCrc || 'pending');
   }
 
-  connectToRoom(room, token, hostToken = '') {
-    let q = `/ws?room=${encodeURIComponent(room)}&t=${encodeURIComponent(token)}&crc=${encodeURIComponent(this.currentCrc)}`;
+  connectToRoom(room, token, hostToken = '', crcOverride = '') {
+    const crc = crcOverride || this.currentCrc || 'pending';
+    let q = `/ws?room=${encodeURIComponent(room)}&t=${encodeURIComponent(token)}&crc=${encodeURIComponent(crc)}`;
     if (hostToken) {
       q += `&ht=${encodeURIComponent(hostToken)}`;
     }
     this.netplay.inputDelay = Number($('sel-input-delay').value) || 0;
     this.netplay.connect({ wsUrl: this.getRelayWsUrl(q) });
-    $('net-state').textContent = 'CONNECTING...';
+    $('net-state').textContent = crc === 'pending' ? 'CONNECTING (P2P ROM)...' : 'CONNECTING...';
   }
 
   leaveRoom() {
@@ -900,26 +902,24 @@ class EmulatorApp {
         return;
       }
       if (data.status === 'approved' && data.token) {
-        this.showToast(`Accepted into ${data.code}!`);
         if (this.currentCrc !== data.crc32) {
           const stored = await this.storage.getRom(data.crc32);
           if (stored?.bytes) {
             await this.startRom(stored.bytes, stored.name, { saveToVault: false });
-          } else if (!this.currentCrc) {
-            await this.launchDemoRom();
           }
         }
-        if (this.currentCrc === data.crc32) {
-          this.currentRoomCode = data.code;
-          this.currentRoomToken = data.token;
-          this.currentHostToken = '';
-          this.updateShareLink();
-          this.connectToRoom(data.code, data.token, '');
-        } else {
-          this.pendingInvite = { room: data.code, token: data.token };
-          $('net-invite-input').value = `${data.code}:${data.token}`;
-          this.showToast(`Accepted! Load matching ROM #${data.crc32} to start`);
-        }
+        this.pendingInvite = null;
+        this.currentRoomCode = data.code;
+        this.currentRoomToken = data.token;
+        this.currentHostToken = '';
+        this.updateShareLink();
+        const crcArg = this.currentCrc === data.crc32 ? this.currentCrc : 'pending';
+        this.connectToRoom(data.code, data.token, '', crcArg);
+        this.showToast(
+          crcArg === 'pending'
+            ? `Accepted into ${data.code}! Receiving ROM P2P from Host...`
+            : `Accepted into ${data.code}!`,
+        );
       }
     } catch {}
   }
@@ -1049,14 +1049,33 @@ class EmulatorApp {
     }
   }
 
-  handleRoomInfo({ mySlot, playerMask, fourScore, authoritySlot }) {
+  async handleP2PRomReceived({ bytes, name }) {
+    try {
+      await this.startRom(bytes, name, { saveToVault: false });
+      this.netplay.requestResync(true);
+      this.showToast(`Loaded "${name}" via P2P from Host!`);
+    } catch (err) {
+      this.showToast(`P2P ROM error: ${err.message}`);
+    }
+  }
+
+  handleRoomInfo({ mySlot, playerMask, fourScore, authoritySlot, roomCrc }) {
     const isAuth = mySlot === authoritySlot;
-    $('net-state').textContent = `ROOM ${this.currentRoomCode}`;
+    const waitingRom = !isAuth && roomCrc && this.currentCrc !== roomCrc;
+    $('net-state').textContent = waitingRom ? 'FETCHING ROM P2P...' : `ROOM ${this.currentRoomCode}`;
     $('net-slot').textContent = `P${mySlot + 1}${isAuth ? ' (HOST)' : ''}`;
     $('chk-net-fourscore').checked = fourScore;
     $('chk-fourscore').checked = fourScore;
     $('chk-net-fourscore').disabled = !isAuth;
     this.renderNetPlayers(playerMask, mySlot);
+    if (waitingRom) {
+      this.storage.getRom(roomCrc).then(async (stored) => {
+        if (stored?.bytes && this.currentCrc !== roomCrc) {
+          await this.startRom(stored.bytes, stored.name, { saveToVault: false });
+          this.netplay.requestResync(true);
+        }
+      }).catch(() => {});
+    }
   }
 
   renderNetPlayers(mask, mySlot) {
@@ -1096,6 +1115,7 @@ class EmulatorApp {
     const cart = this.nes.loadROM(romBytes);
     this.currentRomName = name;
     this.currentCrc = cart.crc32;
+    this.netplay.setLocalRom(romBytes, name, cart.crc32);
 
     // Load battery SRAM if present in IndexedDB
     const savedSram = await this.storage.loadSram(cart.crc32);
@@ -1128,7 +1148,7 @@ class EmulatorApp {
       $(id).disabled = false;
     }
 
-    if (this.pendingInvite && !this.netplay.connected) {
+    if (this.pendingInvite && !this.netplay.isActive()) {
       const inv = this.pendingInvite;
       this.pendingInvite = null;
       this.currentRoomCode = inv.room;

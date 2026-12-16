@@ -297,3 +297,40 @@ test('STATE_SYNC routes directly over reliable P2P syncDc when open', () => {
   assert.equal(wsCalled, 0, 'STATE_SYNC must bypass WS when syncDc is open');
   assert.ok(syncDcPayload && syncDcPayload[0] === NET_MSG.STATE_SYNC);
 });
+
+test('Host streams custom ROM chunks directly over P2P syncDc and Guest verifies CRC32', () => {
+  const rom = createBuiltInMazeRom(); // ~40KB multi-chunk (> 16KB chunk size)
+  const nesHost = new NES();
+  const cartHost = nesHost.loadROM(rom);
+
+  const host = new NetplayClient(nesHost);
+  host.setLocalRom(rom, 'Custom Mario Hack', cartHost.crc32);
+
+  let receivedRom = null;
+  const nesGuest = new NES();
+  const guest = new NetplayClient(nesGuest, {
+    onRomReceived: (info) => { receivedRom = info; },
+  });
+
+  // Wire mock P2P syncDc channels directly between Host (slot 0) and Guest (slot 1)
+  host.peers.set(1, {
+    syncDc: { readyState: 'open', bufferedAmount: 0, send: (pkt) => guest.handlePacket(new Uint8Array(pkt), 0) },
+  });
+  guest.peers.set(0, {
+    syncDc: { readyState: 'open', bufferedAmount: 0, send: (pkt) => host.handlePacket(new Uint8Array(pkt), 1) },
+  });
+
+  const enc = new TextEncoder();
+  const crcBytes = enc.encode(cartHost.crc32);
+  const hostInfo = new Uint8Array([0x04, 0, 0x03, 0, 0, ...crcBytes]);
+  const guestInfo = new Uint8Array([0x04, 1, 0x03, 0, 0, ...crcBytes]);
+
+  host.handlePacket(hostInfo);
+  guest.handlePacket(guestInfo); // triggers maybeRequestP2PRom() -> Host streams chunks -> Guest verifies & triggers onRomReceived
+
+  assert.ok(receivedRom, 'Guest should receive full ROM via P2P');
+  assert.equal(receivedRom.name, 'Custom Mario Hack');
+  assert.equal(receivedRom.crc32, cartHost.crc32);
+  assert.equal(receivedRom.bytes.length, rom.length);
+  assert.deepEqual(receivedRom.bytes, rom);
+});

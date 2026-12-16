@@ -149,12 +149,21 @@ func (r *Room) broadcastRoomInfoLocked() {
 		fs = 1
 	}
 	auth := byte(r.AuthoritySlot)
+	pkt := make([]byte, 5+len(r.Crc32))
+	pkt[0] = MsgRoomInfo
+	pkt[2] = mask
+	pkt[3] = fs
+	pkt[4] = auth
+	copy(pkt[5:], r.Crc32)
 	for i := 0; i < MaxPlayersPerRoom; i++ {
 		cl := r.players[i]
 		if cl == nil {
 			continue
 		}
-		cl.enqueue([]byte{MsgRoomInfo, byte(i), mask, fs, auth})
+		out := make([]byte, len(pkt))
+		copy(out, pkt)
+		out[1] = byte(i)
+		cl.enqueue(out)
 	}
 }
 
@@ -473,7 +482,7 @@ func (s *RoomStore) ValidateJoin(code, token, crc string) (*Room, error) {
 	if subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
 		return nil, ErrBadToken
 	}
-	if crc != "" && crc != room.Crc32 {
+	if crc != "" && crc != "pending" && crc != room.Crc32 {
 		return nil, ErrCrcMismatch
 	}
 	return room, nil

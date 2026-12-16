@@ -1,4 +1,5 @@
 import { BINARY_STATE_MAX_BYTES } from './nes.js';
+import { computeCrc32 } from './cartridge.js';
 
 export const NET_MSG = {
   INPUT: 0x01,
@@ -14,7 +15,13 @@ export const NET_MSG = {
   SIGNAL: 0x0b,
   P2P_INPUT: 0x0c,
   JOIN_REQ: 0x0d,
+  ROM_REQ: 0x0e,
+  ROM_META: 0x0f,
+  ROM_CHUNK: 0x10,
 };
+
+const MAX_P2P_ROM_BYTES = 2 * 1024 * 1024;
+const ROM_CHUNK_BYTES = 16384;
 
 const RING_SIZE = 64;
 
@@ -76,6 +83,14 @@ export class NetplayClient {
     this.onError = callbacks.onError || (() => {});
     this.onReset = callbacks.onReset || (() => {});
     this.onJoinRequest = callbacks.onJoinRequest || (() => {});
+    this.onRomReceived = callbacks.onRomReceived || (() => {});
+
+    this.localRomBytes = null;
+    this.localRomName = '';
+    this.localRomCrc = '';
+    this.roomCrc = '';
+    this.rxRom = null;
+    this.romRequestedForRoom = false;
 
     this.ws = null;
     this.wsUrl = '';
@@ -163,6 +178,12 @@ export class NetplayClient {
     try { ws.close(1000, 'replaced'); } catch {}
   }
 
+  setLocalRom(bytes, name, crc32) {
+    this.localRomBytes = bytes ? new Uint8Array(bytes) : null;
+    this.localRomName = name || 'NES ROM';
+    this.localRomCrc = crc32 || '';
+  }
+
   connect({ wsUrl }) {
     this.clearTimers();
     this.closeAllPeers();
@@ -172,6 +193,9 @@ export class NetplayClient {
     }
     this.manualDisconnect = false;
     this.roomJoined = false;
+    this.roomCrc = '';
+    this.rxRom = null;
+    this.romRequestedForRoom = false;
     const sep = wsUrl.includes('?') ? '&' : '?';
     this.wsUrl = wsUrl.includes('pk=') ? wsUrl : `${wsUrl}${sep}pk=${encodeURIComponent(this.playerKey)}`;
     this.openSocket(true);
@@ -364,16 +388,22 @@ export class NetplayClient {
         this.playerMask = pkt[2];
         this.fourScore = pkt[3] !== 0;
         this.authoritySlot = pkt.length >= 5 ? pkt[4] : 0;
+        if (pkt.length >= 13 && this.textDecoder) {
+          this.roomCrc = this.textDecoder.decode(pkt.subarray(5, 13)).toLowerCase();
+        }
         this.roomJoined = true;
         if (firstJoin) {
           this.resetSyncState(this.frame);
         }
         this.nes.setFourScore(this.fourScore);
         this.syncWebRTCPeers();
+        this.maybeRequestP2PRom();
         if (
           this.needsSyncOnJoin &&
           this.mySlot !== this.authoritySlot &&
-          (this.playerMask & (1 << this.authoritySlot)) !== 0
+          (this.playerMask & (1 << this.authoritySlot)) !== 0 &&
+          this.nes.cartridge &&
+          (!this.roomCrc || this.nes.cartridge.crc32 === this.roomCrc)
         ) {
           this.needsSyncOnJoin = false;
           this.requestResync(true);
@@ -385,6 +415,7 @@ export class NetplayClient {
           playerMask: this.playerMask,
           fourScore: this.fourScore,
           authoritySlot: this.authoritySlot,
+          roomCrc: this.roomCrc,
         });
         break;
       }
@@ -455,7 +486,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.STATE_SYNC: {
-        if (pkt.length < 6) return;
+        if (pkt.length < 6 || !this.nes.cartridge) return;
         // Accept sync if we're not the authority (or if server sent escrow checkpoint on solo reconnect)
         if (this.mySlot === this.authoritySlot && this.frame > 0 && (this.playerMask & ~(1 << this.mySlot)) !== 0) {
           return;
@@ -479,7 +510,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.HASH: {
-        if (this.mySlot === this.authoritySlot || pkt.length !== 9) return;
+        if (this.mySlot === this.authoritySlot || pkt.length !== 9 || !this.nes.cartridge) return;
         const hostFrame = dv.getUint32(1, true);
         const hostHash = dv.getUint32(5, true);
 
@@ -512,7 +543,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.RESET: {
-        if (this.mySlot === this.authoritySlot) return;
+        if (this.mySlot === this.authoritySlot || !this.nes.cartridge) return;
         this.nes.reset(false);
         this.resetSyncState(0);
         this.onReset();
@@ -524,6 +555,52 @@ export class NetplayClient {
           const req = JSON.parse(this.textDecoder.decode(pkt.subarray(1)));
           this.onJoinRequest(req);
         } catch {}
+        break;
+      }
+      case NET_MSG.ROM_REQ: {
+        if (fromPeerSlot === null || this.mySlot !== this.authoritySlot) return;
+        this.sendRomOverSyncChannel(fromPeerSlot);
+        break;
+      }
+      case NET_MSG.ROM_META: {
+        if (fromPeerSlot !== this.authoritySlot || pkt.length < 13 || !this.textDecoder) return;
+        const totalBytes = dv.getUint32(1, true);
+        const crc32 = this.textDecoder.decode(pkt.subarray(5, 13)).toLowerCase();
+        const name = this.textDecoder.decode(pkt.subarray(13)) || 'Shared ROM';
+        if (totalBytes < 16 || totalBytes > MAX_P2P_ROM_BYTES) return;
+        if (this.roomCrc && crc32 !== this.roomCrc) return;
+        this.rxRom = {
+          totalBytes,
+          received: 0,
+          crc32,
+          name,
+          buf: new Uint8Array(totalBytes),
+        };
+        break;
+      }
+      case NET_MSG.ROM_CHUNK: {
+        if (fromPeerSlot !== this.authoritySlot || !this.rxRom || pkt.length < 6) return;
+        const offset = dv.getUint32(1, true);
+        const chunk = pkt.subarray(5);
+        if (offset + chunk.length > this.rxRom.totalBytes) {
+          this.rxRom = null;
+          return;
+        }
+        this.rxRom.buf.set(chunk, offset);
+        this.rxRom.received += chunk.length;
+        if (this.rxRom.received >= this.rxRom.totalBytes) {
+          const finished = this.rxRom;
+          this.rxRom = null;
+          if (computeCrc32(finished.buf) !== finished.crc32) {
+            this.onError('P2P ROM transfer failed CRC check');
+            return;
+          }
+          this.onRomReceived({
+            bytes: finished.buf,
+            name: finished.name,
+            crc32: finished.crc32,
+          });
+        }
         break;
       }
     }
@@ -922,6 +999,10 @@ export class NetplayClient {
   attachSyncChannel(peerSlot, state, dc) {
     dc.binaryType = 'arraybuffer';
     state.syncDc = dc;
+    dc.onopen = () => {
+      if (this.peers.get(peerSlot) !== state) return;
+      this.maybeRequestP2PRom();
+    };
     dc.onmessage = (ev) => {
       if (this.peers.get(peerSlot) !== state) return;
       if (ev.data instanceof ArrayBuffer) {
@@ -933,6 +1014,60 @@ export class NetplayClient {
         state.syncDc = null;
       }
     };
+  }
+
+  maybeRequestP2PRom() {
+    if (!this.roomJoined || this.mySlot === this.authoritySlot || !this.roomCrc) return;
+    if (this.nes.cartridge && this.nes.cartridge.crc32 === this.roomCrc) return;
+    if (this.romRequestedForRoom) return;
+    const authDc = this.peers.get(this.authoritySlot)?.syncDc;
+    if (authDc?.readyState !== 'open') return;
+    this.romRequestedForRoom = true;
+    try {
+      authDc.send(new Uint8Array([NET_MSG.ROM_REQ]));
+    } catch {
+      this.romRequestedForRoom = false;
+    }
+  }
+
+  sendRomOverSyncChannel(peerSlot) {
+    if (!this.localRomBytes || !this.textEncoder) return;
+    const state = this.peers.get(peerSlot);
+    const dc = state?.syncDc;
+    if (!dc || dc.readyState !== 'open') return;
+
+    const rom = this.localRomBytes;
+    const crcBytes = this.textEncoder.encode((this.localRomCrc || computeCrc32(rom)).padStart(8, '0').slice(0, 8));
+    const nameBytes = this.textEncoder.encode(this.localRomName || 'Shared ROM');
+    const meta = new Uint8Array(13 + nameBytes.length);
+    meta[0] = NET_MSG.ROM_META;
+    new DataView(meta.buffer).setUint32(1, rom.length >>> 0, true);
+    meta.set(crcBytes, 5);
+    meta.set(nameBytes, 13);
+    try { dc.send(meta); } catch { return; }
+
+    let offset = 0;
+    const pumpChunks = () => {
+      if (this.peers.get(peerSlot) !== state || dc.readyState !== 'open') return;
+      while (offset < rom.length) {
+        if (dc.bufferedAmount > 512 * 1024) {
+          setTimeout(pumpChunks, 15);
+          return;
+        }
+        const end = Math.min(rom.length, offset + ROM_CHUNK_BYTES);
+        const pkt = new Uint8Array(5 + (end - offset));
+        pkt[0] = NET_MSG.ROM_CHUNK;
+        new DataView(pkt.buffer).setUint32(1, offset >>> 0, true);
+        pkt.set(rom.subarray(offset, end), 5);
+        try {
+          dc.send(pkt);
+        } catch {
+          return;
+        }
+        offset = end;
+      }
+    };
+    pumpChunks();
   }
 
   async handleSignal(fromSlot, payloadBytes) {
