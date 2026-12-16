@@ -2060,12 +2060,16 @@ body.phone-pad-mode .ab-caption {
   display: none;
 }
 
-/* Ergonomic thumb-arc stagger: FIRE (B) slightly lower-left, JUMP (A) slightly upper-right */
-body.phone-pad-mode .ab-fire {
+/* Ergonomic thumb-arc: JUMP (A) lower-left, FIRE (B) upper-rightmost */
+body.phone-pad-mode .ab-jump {
+  grid-column: 1;
+  grid-row: 1;
   transform: translateY(clamp(12px, 4.2dvh, 24px));
 }
 
-body.phone-pad-mode .ab-jump {
+body.phone-pad-mode .ab-fire {
+  grid-column: 2;
+  grid-row: 1;
   transform: translateY(clamp(-16px, -4.5dvh, -26px));
 }
 
@@ -2156,11 +2160,11 @@ body.phone-pad-mode .round-btn.active {
     padding: 4px;
   }
 
-  body.phone-pad-mode .ab-fire {
+  body.phone-pad-mode .ab-jump {
     transform: translateY(12px);
   }
 
-  body.phone-pad-mode .ab-jump {
+  body.phone-pad-mode .ab-fire {
     transform: translateY(-12px);
   }
 
