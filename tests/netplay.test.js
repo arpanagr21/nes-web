@@ -265,3 +265,35 @@ test('P2P 7B micro-input decodes 16-bit wrapped frames and heals prior missed fr
   assert.equal(client.inputs[1][65536 & 255], 0x20);
   assert.equal(client.inputs[1][65537 & 255], 0x40);
 });
+
+test('RTT-compensated pace and shouldWaitForPeers avoid slow-motion stalls at 220ms WAN latency', () => {
+  const nes = new NES();
+  nes.loadROM(createBuiltInMazeRom());
+  const guest = new NetplayClient(nes);
+  guest.handlePacket(new Uint8Array([0x04, 1, 0x03, 0, 0])); // slot 1 (Guest)
+  guest.rttMs = 220;
+  guest.frame = 100;
+  guest.confirmedFrame[0] = 93; // 7 frames in flight at 220ms RTT
+  guest.lastHeardAt[0] = Date.now();
+
+  assert.equal(guest.shouldWaitForPeers(), false, 'Normal 220ms WAN RTT must not freeze simulation');
+  assert.equal(guest.getPaceMultiplier(), 1, 'In-flight RTT frames must not trigger false slow-down');
+});
+
+test('STATE_SYNC routes directly over reliable P2P syncDc when open', () => {
+  const nes = new NES();
+  nes.loadROM(createBuiltInMazeRom());
+  const host = new NetplayClient(nes);
+  host.handlePacket(new Uint8Array([0x04, 0, 0x03, 0, 0]));
+
+  let wsCalled = 0;
+  let syncDcPayload = null;
+  host.sendBytes = () => { wsCalled++; };
+  host.peers.set(1, {
+    syncDc: { readyState: 'open', send: (b) => { syncDcPayload = new Uint8Array(b); } },
+  });
+
+  host.sendStatePacket(NET_MSG.STATE_SYNC);
+  assert.equal(wsCalled, 0, 'STATE_SYNC must bypass WS when syncDc is open');
+  assert.ok(syncDcPayload && syncDcPayload[0] === NET_MSG.STATE_SYNC);
+});

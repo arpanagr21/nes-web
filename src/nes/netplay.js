@@ -309,18 +309,44 @@ export class NetplayClient {
     this.syncBuf[0] = msgType;
     this.syncDv.setUint32(1, this.frame >>> 0, true);
 
+    let outSlice;
     const rleLen = compressZeroRLE(this.rawSyncScratch.subarray(0, rawLen), this.syncBuf.subarray(12));
     if (7 + rleLen < rawLen) {
       this.syncBuf[5] = 0x4e; // 'N'
       this.syncBuf[6] = 0x53; // 'S'
       this.syncBuf[7] = 0x5a; // 'Z' (Zero-RLE compressed)
       this.syncDv.setUint32(8, rawLen >>> 0, true);
-      this.sendBytes(this.syncBuf.subarray(0, 12 + rleLen));
-      return;
+      outSlice = this.syncBuf.subarray(0, 12 + rleLen);
+    } else {
+      this.syncBuf.set(this.rawSyncScratch.subarray(0, rawLen), 5);
+      outSlice = this.syncBuf.subarray(0, 5 + rawLen);
     }
 
-    this.syncBuf.set(this.rawSyncScratch.subarray(0, rawLen), 5);
-    this.sendBytes(this.syncBuf.subarray(0, 5 + rawLen));
+    if (msgType === NET_MSG.STATE_SYNC) {
+      this.sendReliableBroadcast(outSlice);
+    } else {
+      this.sendBytes(outSlice);
+    }
+  }
+
+  sendReliableBroadcast(bytes) {
+    let needWsFallback = false;
+    let anyRemote = false;
+    for (let s = 0; s < 4; s++) {
+      if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+      anyRemote = true;
+      const peer = this.peers.get(s);
+      if (peer?.syncDc?.readyState === 'open') {
+        try {
+          peer.syncDc.send(bytes);
+          continue;
+        } catch {}
+      }
+      needWsFallback = true;
+    }
+    if (needWsFallback || !anyRemote) {
+      this.sendBytes(bytes);
+    }
   }
 
   handlePacket(pkt, fromPeerSlot = null) {
@@ -497,7 +523,15 @@ export class NetplayClient {
     const now = Date.now();
     if (!force && now - this.lastResyncReqAt < 400) return;
     this.lastResyncReqAt = now;
-    this.sendBytes(new Uint8Array([NET_MSG.RESYNC_REQ]));
+    const pkt = new Uint8Array([NET_MSG.RESYNC_REQ]);
+    const authDc = this.peers.get(this.authoritySlot)?.syncDc;
+    if (authDc?.readyState === 'open') {
+      try {
+        authDc.send(pkt);
+        return;
+      } catch {}
+    }
+    this.sendBytes(pkt);
   }
 
   allActivePeersConfirmedThrough(targetFrame) {
@@ -512,15 +546,19 @@ export class NetplayClient {
   getPaceMultiplier() {
     if (!this.roomJoined) return 1;
     const now = Date.now();
+    // Compensate confirmedFrame for 1-way network flight time (~RTT/2) so real-time lockstep doesn't slow-mo
+    const halfRttFrames = Math.round((this.rttMs || 0) / 33.33);
+
     if (
       this.mySlot !== this.authoritySlot &&
       (this.playerMask & (1 << this.authoritySlot)) !== 0 &&
       this.confirmedFrame[this.authoritySlot] >= 0 &&
       now - this.lastHeardAt[this.authoritySlot] < 1000
     ) {
-      const behind = this.confirmedFrame[this.authoritySlot] - this.frame;
-      if (behind >= 2) return Math.min(1.4, 1 + behind * 0.08);
-      if (behind <= -3) return 0.86;
+      const estAuthFrame = this.confirmedFrame[this.authoritySlot] + halfRttFrames;
+      const behind = estAuthFrame - this.frame;
+      if (behind >= 3) return Math.min(1.4, 1 + behind * 0.08);
+      if (behind <= -4) return 0.86;
       return 1;
     }
 
@@ -528,7 +566,8 @@ export class NetplayClient {
       for (let s = 0; s < 4; s++) {
         if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
         if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1000) {
-          if (this.frame - this.confirmedFrame[s] > 2) {
+          const estPeerFrame = this.confirmedFrame[s] + halfRttFrames;
+          if (this.frame - estPeerFrame > 3) {
             return 0.9;
           }
         }
@@ -577,10 +616,12 @@ export class NetplayClient {
 
   shouldWaitForPeers() {
     const now = Date.now();
+    // Allow full RTT + jitter slack inside the 64-frame rollback buffer before pausing
+    const maxLead = Math.max(10, Math.ceil((this.rttMs || 0) / 16.67) + 8);
     for (let s = 0; s < 4; s++) {
       if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
       if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1200) {
-        if (this.frame - this.confirmedFrame[s] > 6) {
+        if (this.frame - this.confirmedFrame[s] > maxLead) {
           return true;
         }
       }
@@ -674,7 +715,7 @@ export class NetplayClient {
         this.hashPkt[0] = NET_MSG.HASH;
         this.hashDv.setUint32(1, this.frame >>> 0, true);
         this.hashDv.setUint32(5, this.nes.stateHash() >>> 0, true);
-        this.sendBytes(this.hashPkt);
+        this.sendReliableBroadcast(this.hashPkt);
       }
       if ((this.frame % 300) === 0) {
         this.sendStatePacket(NET_MSG.CHECKPOINT);
@@ -750,6 +791,13 @@ export class NetplayClient {
       state.dc.onmessage = null;
       try { state.dc.close(); } catch {}
     }
+    if (state.syncDc) {
+      state.syncDc.onopen = null;
+      state.syncDc.onclose = null;
+      state.syncDc.onerror = null;
+      state.syncDc.onmessage = null;
+      try { state.syncDc.close(); } catch {}
+    }
     state.pc.onnegotiationneeded = null;
     state.pc.onicecandidate = null;
     state.pc.ondatachannel = null;
@@ -769,6 +817,7 @@ export class NetplayClient {
     try {
       pc = new RTCPeerConnection({
         iceServers: [
+          { urls: 'stun:stun.cloudflare.com:3478' },
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
         ],
@@ -780,9 +829,11 @@ export class NetplayClient {
     const state = {
       pc,
       dc: null,
+      syncDc: null,
       polite: this.mySlot > peerSlot,
       makingOffer: false,
       ignoreOffer: false,
+      pendingCandidates: [],
     };
     this.peers.set(peerSlot, state);
 
@@ -806,13 +857,23 @@ export class NetplayClient {
 
     pc.ondatachannel = (ev) => {
       if (this.peers.get(peerSlot) !== state) return;
-      this.attachDataChannel(peerSlot, state, ev.channel);
+      if (ev.channel?.label === 'nes-sync') {
+        this.attachSyncChannel(peerSlot, state, ev.channel);
+      } else {
+        this.attachDataChannel(peerSlot, state, ev.channel);
+      }
     };
 
     pc.onconnectionstatechange = () => {
       if (this.peers.get(peerSlot) !== state) return;
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        const shouldRetry = pc.connectionState === 'failed' && this.roomJoined && !this.manualDisconnect;
         this.closePeer(peerSlot);
+        if (shouldRetry) {
+          setTimeout(() => {
+            if (!this.manualDisconnect && this.roomJoined) this.syncWebRTCPeers();
+          }, 2500);
+        }
       }
     };
 
@@ -820,6 +881,8 @@ export class NetplayClient {
       try {
         const dc = pc.createDataChannel('nes-input', { ordered: false, maxRetransmits: 0 });
         this.attachDataChannel(peerSlot, state, dc);
+        const syncDc = pc.createDataChannel('nes-sync', { ordered: true });
+        this.attachSyncChannel(peerSlot, state, syncDc);
       } catch {}
     }
 
@@ -829,6 +892,10 @@ export class NetplayClient {
   attachDataChannel(peerSlot, state, dc) {
     dc.binaryType = 'arraybuffer';
     state.dc = dc;
+    dc.onopen = () => {
+      if (this.peers.get(peerSlot) !== state) return;
+      this.sendPing();
+    };
     dc.onmessage = (ev) => {
       if (this.peers.get(peerSlot) !== state) return;
       if (ev.data instanceof ArrayBuffer) {
@@ -838,6 +905,22 @@ export class NetplayClient {
     dc.onclose = () => {
       if (this.peers.get(peerSlot) === state && state.dc === dc) {
         state.dc = null;
+      }
+    };
+  }
+
+  attachSyncChannel(peerSlot, state, dc) {
+    dc.binaryType = 'arraybuffer';
+    state.syncDc = dc;
+    dc.onmessage = (ev) => {
+      if (this.peers.get(peerSlot) !== state) return;
+      if (ev.data instanceof ArrayBuffer) {
+        this.handlePacket(new Uint8Array(ev.data), peerSlot);
+      }
+    };
+    dc.onclose = () => {
+      if (this.peers.get(peerSlot) === state && state.syncDc === dc) {
+        state.syncDc = null;
       }
     };
   }
@@ -872,12 +955,22 @@ export class NetplayClient {
 
         await pc.setRemoteDescription(data.sdp);
         if (this.peers.get(fromSlot) !== state) return;
+
+        while (state.pendingCandidates.length > 0) {
+          const cand = state.pendingCandidates.shift();
+          try { await pc.addIceCandidate(cand); } catch {}
+        }
+
         if (data.sdp.type === 'offer') {
           await pc.setLocalDescription();
           if (this.peers.get(fromSlot) !== state || !pc.localDescription) return;
           this.sendSignal(fromSlot, { sdp: pc.localDescription });
         }
       } else if (data.candidate) {
+        if (!pc.remoteDescription) {
+          state.pendingCandidates.push(data.candidate);
+          return;
+        }
         try {
           await pc.addIceCandidate(data.candidate);
         } catch (err) {
