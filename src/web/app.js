@@ -692,6 +692,8 @@ class EmulatorApp {
     } else {
       this.updateShareLink();
       if (status === 'synced') {
+        this.audio.clear();
+        this.accumulatorMs = 0;
         this.showToast('Auto-synced room state!');
       }
     }
@@ -844,7 +846,7 @@ class EmulatorApp {
 
       const dt = Math.min(50, now - this.lastFrameTime);
       this.lastFrameTime = now;
-      const speedMult = this.netplay.isActive() ? 1 : (this.turbo ? 2 : 1);
+      const speedMult = this.netplay.isActive() ? this.netplay.getPaceMultiplier() : (this.turbo ? 2 : 1);
       this.accumulatorMs += dt * speedMult;
 
       let stepped = false;

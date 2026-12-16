@@ -14,7 +14,7 @@ export const NET_MSG = {
   SIGNAL: 0x0b,
 };
 
-const RING_SIZE = 16;
+const RING_SIZE = 64;
 
 function makePlayerKey() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -54,6 +54,8 @@ export class NetplayClient {
     this.rollbackCount = 0;
     this.lastHeardAt = new Float64Array(4);
     this.lastResyncReqAt = 0;
+    this.lastResyncSentAt = 0;
+    this.needsSyncOnJoin = false;
     this.peers = new Map();
     this.textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
     this.textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
@@ -62,6 +64,7 @@ export class NetplayClient {
     this.stateRing = Array.from({ length: RING_SIZE }, () => new Uint8Array(BINARY_STATE_MAX_BYTES));
     this.stateLen = new Int32Array(RING_SIZE);
     this.stateFrame = new Int32Array(RING_SIZE).fill(-1);
+    this.stateHashRing = new Uint32Array(RING_SIZE);
 
     // 256-frame circular input buffers per player (P1..P4)
     this.inputs = [
@@ -70,6 +73,7 @@ export class NetplayClient {
       new Uint8Array(256),
       new Uint8Array(256),
     ];
+    this.receivedFrame = Array.from({ length: 4 }, () => new Int32Array(256).fill(-1));
     this.confirmedFrame = new Int32Array(4).fill(-1);
     this.rollbackToFrame = null;
 
@@ -93,10 +97,12 @@ export class NetplayClient {
   resetSyncState(startFrame = 0) {
     this.frame = startFrame;
     this.stateFrame.fill(-1);
+    this.stateHashRing.fill(0);
     this.rollbackToFrame = null;
     this.lastHeardAt.fill(0);
     for (let s = 0; s < 4; s++) {
       this.inputs[s].fill(0);
+      this.receivedFrame[s].fill(-1);
       this.confirmedFrame[s] = -1;
     }
   }
@@ -141,6 +147,7 @@ export class NetplayClient {
       if (this.ws !== ws) return;
       this.connected = true;
       this.reconnectAttempts = 0;
+      this.needsSyncOnJoin = true;
       this.onStatus('connected');
       this.sendPing();
       this.pingTimer = setInterval(() => this.sendPing(), 2500);
@@ -255,6 +262,16 @@ export class NetplayClient {
         }
         this.nes.setFourScore(this.fourScore);
         this.syncWebRTCPeers();
+        if (
+          this.needsSyncOnJoin &&
+          this.mySlot !== this.authoritySlot &&
+          (this.playerMask & (1 << this.authoritySlot)) !== 0
+        ) {
+          this.needsSyncOnJoin = false;
+          this.requestResync(true);
+        } else {
+          this.needsSyncOnJoin = false;
+        }
         this.onRoomInfo({
           mySlot: this.mySlot,
           playerMask: this.playerMask,
@@ -294,7 +311,11 @@ export class NetplayClient {
 
       case NET_MSG.RESYNC_REQ: {
         if (this.mySlot === this.authoritySlot) {
-          this.sendStatePacket(NET_MSG.STATE_SYNC);
+          const now = Date.now();
+          if (now - this.lastResyncSentAt >= 250) {
+            this.lastResyncSentAt = now;
+            this.sendStatePacket(NET_MSG.STATE_SYNC);
+          }
         }
         break;
       }
@@ -316,8 +337,31 @@ export class NetplayClient {
         if (this.mySlot === this.authoritySlot || pkt.length !== 9) return;
         const hostFrame = dv.getUint32(1, true);
         const hostHash = dv.getUint32(5, true);
-        if (hostFrame === this.frame && this.nes.stateHash() !== hostHash) {
-          this.sendBytes(new Uint8Array([NET_MSG.RESYNC_REQ]));
+
+        // Snap immediately if frame clock drifted too far from authority
+        if (hostFrame > this.frame + 10 || this.frame > hostFrame + 16) {
+          this.requestResync(false);
+          break;
+        }
+
+        if (hostFrame === this.frame) {
+          if (
+            this.allActivePeersConfirmedThrough(hostFrame - 1) &&
+            this.nes.stateHash() !== hostHash
+          ) {
+            this.requestResync(false);
+          }
+          break;
+        }
+
+        const slotIdx = hostFrame & (RING_SIZE - 1);
+        if (
+          hostFrame < this.frame &&
+          this.stateFrame[slotIdx] === hostFrame &&
+          this.allActivePeersConfirmedThrough(hostFrame - 1) &&
+          this.stateHashRing[slotIdx] !== hostHash
+        ) {
+          this.requestResync(false);
         }
         break;
       }
@@ -332,35 +376,86 @@ export class NetplayClient {
     }
   }
 
+  requestResync(force = false) {
+    const now = Date.now();
+    if (!force && now - this.lastResyncReqAt < 400) return;
+    this.lastResyncReqAt = now;
+    this.sendBytes(new Uint8Array([NET_MSG.RESYNC_REQ]));
+  }
+
+  allActivePeersConfirmedThrough(targetFrame) {
+    if (targetFrame < 0) return true;
+    for (let s = 0; s < 4; s++) {
+      if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+      if (this.confirmedFrame[s] < targetFrame) return false;
+    }
+    return true;
+  }
+
+  getPaceMultiplier() {
+    if (!this.roomJoined) return 1;
+    const now = Date.now();
+    if (
+      this.mySlot !== this.authoritySlot &&
+      (this.playerMask & (1 << this.authoritySlot)) !== 0 &&
+      this.confirmedFrame[this.authoritySlot] >= 0 &&
+      now - this.lastHeardAt[this.authoritySlot] < 1000
+    ) {
+      const behind = this.confirmedFrame[this.authoritySlot] - this.frame;
+      if (behind >= 2) return Math.min(1.4, 1 + behind * 0.08);
+      if (behind <= -3) return 0.86;
+      return 1;
+    }
+
+    if (this.mySlot === this.authoritySlot) {
+      for (let s = 0; s < 4; s++) {
+        if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+        if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1000) {
+          if (this.frame - this.confirmedFrame[s] > 2) {
+            return 0.9;
+          }
+        }
+      }
+    }
+    return 1;
+  }
+
   onRemoteInput(slot, frame, mask) {
     if (slot === this.mySlot || slot >= 4) return;
     const now = Date.now();
     this.lastHeardAt[slot] = now;
 
-    // If our tab was background-throttled and fell >30 frames behind, request an instant state snapshot
-    if (this.mySlot !== this.authoritySlot && frame > this.frame + 30 && now - this.lastResyncReqAt > 1000) {
-      this.lastResyncReqAt = now;
-      this.sendBytes(new Uint8Array([NET_MSG.RESYNC_REQ]));
+    // If our tab lagged >12 frames (~200ms) behind authority, request an instant state snapshot
+    if (this.mySlot !== this.authoritySlot && slot === this.authoritySlot && frame > this.frame + 12) {
+      this.requestResync(false);
     }
 
-    if (frame <= this.confirmedFrame[slot]) return;
+    if (frame <= this.frame - RING_SIZE) return;
+    if (this.receivedFrame[slot][frame & 255] === frame) return;
 
-    const last = this.confirmedFrame[slot] >= 0 ? this.inputs[slot][this.confirmedFrame[slot] & 255] : 0;
-    const startFill = Math.max(this.frame, this.confirmedFrame[slot] + 1);
-    const fillLimit = Math.min(frame, startFill + 256);
-    for (let f = startFill; f < fillLimit; f++) {
-      this.inputs[slot][f & 255] = last;
+    const cleanMask = mask & 0xff;
+    this.receivedFrame[slot][frame & 255] = frame;
+
+    if (frame > this.confirmedFrame[slot]) {
+      const last = this.confirmedFrame[slot] >= 0 ? this.inputs[slot][this.confirmedFrame[slot] & 255] : 0;
+      const startFill = Math.max(this.frame, this.confirmedFrame[slot] + 1);
+      const fillLimit = Math.min(frame, startFill + 256);
+      for (let f = startFill; f < fillLimit; f++) {
+        if (this.receivedFrame[slot][f & 255] !== f) {
+          this.inputs[slot][f & 255] = last;
+        }
+      }
+      this.confirmedFrame[slot] = frame;
     }
 
-    if (frame < this.frame && this.inputs[slot][frame & 255] !== mask) {
-      this.inputs[slot][frame & 255] = mask;
+    if (frame < this.frame && this.inputs[slot][frame & 255] !== cleanMask) {
+      this.inputs[slot][frame & 255] = cleanMask;
       if (this.rollbackToFrame === null || frame < this.rollbackToFrame) {
         this.rollbackToFrame = frame;
       }
     } else {
-      this.inputs[slot][frame & 255] = mask;
+      this.inputs[slot][frame & 255] = cleanMask;
     }
-    this.confirmedFrame[slot] = frame;
   }
 
   shouldWaitForPeers() {
@@ -368,7 +463,7 @@ export class NetplayClient {
     for (let s = 0; s < 4; s++) {
       if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
       if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1200) {
-        if (this.frame - this.confirmedFrame[s] > 10) {
+        if (this.frame - this.confirmedFrame[s] > 6) {
           return true;
         }
       }
@@ -421,6 +516,7 @@ export class NetplayClient {
           const idx = f & (RING_SIZE - 1);
           this.stateLen[idx] = this.nes.saveBinaryState(this.stateRing[idx]);
           this.stateFrame[idx] = f;
+          this.stateHashRing[idx] = this.nes.stateHash();
           this.applyInputsForFrame(f);
           this.nes.stepFrame(false);
         }
@@ -428,7 +524,7 @@ export class NetplayClient {
       }
     }
 
-    // Pace local simulation if an active peer is momentarily >10 frames behind
+    // Pace local simulation if an active peer is >6 frames behind
     if (this.shouldWaitForPeers()) {
       return;
     }
@@ -437,14 +533,15 @@ export class NetplayClient {
     const curIdx = this.frame & (RING_SIZE - 1);
     this.stateLen[curIdx] = this.nes.saveBinaryState(this.stateRing[curIdx]);
     this.stateFrame[curIdx] = this.frame;
+    this.stateHashRing[curIdx] = this.nes.stateHash();
 
     this.applyInputsForFrame(this.frame);
     this.nes.stepFrame(true);
     this.frame++;
 
-    // 4. Periodic state hash (2s) + server checkpoint escrow (5s) from current authority
+    // 4. Periodic state hash (0.5s) + server checkpoint escrow (5s) from current authority
     if (this.mySlot === this.authoritySlot) {
-      if ((this.frame % 120) === 0) {
+      if ((this.frame % 30) === 0) {
         this.hashPkt[0] = NET_MSG.HASH;
         this.hashDv.setUint32(1, this.frame >>> 0, true);
         this.hashDv.setUint32(5, this.nes.stateHash() >>> 0, true);

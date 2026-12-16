@@ -140,3 +140,68 @@ test('NetplayClient 10B redundant input packet heals dropped prior frames via ro
   client.stepFrame(0);
   assert.ok(client.rollbackCount >= 1, 'Healing past dropped frame should trigger rollback');
 });
+
+test('NetplayClient detects RAM desync via rolling stateHashRing even when Guest is frames ahead and snaps cleanly', () => {
+  const nesHost = new NES();
+  const nesGuest = new NES();
+  const rom = createBuiltInMazeRom();
+  nesHost.loadROM(rom);
+  nesGuest.loadROM(rom);
+
+  const host = new NetplayClient(nesHost);
+  const guest = new NetplayClient(nesGuest);
+  host.handlePacket(new Uint8Array([0x04, 0, 0x03, 0, 0]));
+  guest.handlePacket(new Uint8Array([0x04, 1, 0x03, 0, 0]));
+
+  const hostInbox = [];
+  const guestInbox = [];
+  host.sendBytes = (bytes) => guestInbox.push(new Uint8Array(bytes));
+  guest.sendBytes = (bytes) => hostInbox.push(new Uint8Array(bytes));
+
+  // Advance 30 frames together so Host emits HASH(30, ...)
+  for (let i = 0; i < 30; i++) {
+    host.stepFrame(0);
+    guest.stepFrame(0);
+    while (hostInbox.length) host.handlePacket(hostInbox.shift());
+  }
+
+  // Corrupt 1 RAM byte on Guest at frame 30, then advance Guest 4 frames ahead of Host before processing HASH(30)
+  nesGuest.bus.ram[0x0044] ^= 0xff;
+  for (let i = 0; i < 4; i++) {
+    guest.stepFrame(0);
+  }
+  assert.equal(guest.frame, 34);
+  assert.equal(host.frame, 30);
+
+  // Guest receives Host packets including HASH(30) -> must detect mismatch at frame 30 and request RESYNC_REQ
+  while (guestInbox.length) guest.handlePacket(guestInbox.shift());
+  assert.ok(hostInbox.some((p) => p[0] === 0x09), 'Guest must emit RESYNC_REQ when historical hash mismatches');
+
+  // Host handles RESYNC_REQ and replies with STATE_SYNC -> Guest snaps to Host RAM & frame 30
+  while (hostInbox.length) host.handlePacket(hostInbox.shift());
+  while (guestInbox.length) guest.handlePacket(guestInbox.shift());
+  assert.equal(guest.frame, host.frame);
+  assert.equal(nesGuest.stateHash(), nesHost.stateHash(), 'Guest RAM must match Host bit-for-bit after auto-resync');
+});
+
+test('NetplayClient applies out-of-order delayed frame even after later frame bridged gap', () => {
+  const nes = new NES();
+  nes.loadROM(createBuiltInMazeRom());
+  const client = new NetplayClient(nes);
+  client.handlePacket(new Uint8Array([0x04, 0, 0x03, 0, 0]));
+
+  client.stepFrame(0); // frame 0
+  client.stepFrame(0); // frame 1 (simulated predicting 0)
+  client.stepFrame(0); // frame 2
+
+  // Out-of-order 7B packet for frame 2 arrives first (bridging confirmedFrame to 2)
+  client.handlePacket(new Uint8Array([0x01, 1, 2, 0, 0, 0, 0x00]));
+  assert.equal(client.confirmedFrame[1], 2);
+
+  // Delayed 7B packet for frame 1 arrives later with non-zero button -> must still record and trigger rollback!
+  client.handlePacket(new Uint8Array([0x01, 1, 1, 0, 0, 0, 0x08]));
+  assert.equal(client.inputs[1][1], 0x08);
+  assert.equal(client.rollbackToFrame, 1);
+  client.stepFrame(0);
+  assert.ok(client.rollbackCount >= 1);
+});
