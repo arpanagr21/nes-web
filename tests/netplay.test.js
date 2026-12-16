@@ -547,15 +547,17 @@ test('Phone-as-Controller (controllerOnly) skips ROM download and drives TV Host
   };
 
   const crcBytes = new TextEncoder().encode(cartHost.crc32);
-  tvHost.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 0, 0x07, 0, 0, ...crcBytes]));
-  phone1.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 1, 0x07, 0, 0, ...crcBytes]));
-  phone2.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 2, 0x07, 0, 0, ...crcBytes]));
+  tvHost.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 0, 0x07, 2, 0, ...crcBytes]));
+  phone1.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 1, 0x07, 2, 0, ...crcBytes]));
+  phone2.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 2, 0x07, 2, 0, ...crcBytes]));
 
   assert.equal(phone1.needsRoomRom(), false);
   assert.equal(phone2.needsRoomRom(), false);
+  assert.equal(phone1.getLockedPortForSlot(1), 0);
+  assert.equal(phone2.getLockedPortForSlot(2), 1);
 
-  phone1.sendPadMask(1 << Button.RIGHT, 0);
-  phone2.sendPadMask(1 << Button.A, 1);
+  phone1.sendPadMask(1 << Button.RIGHT);
+  phone2.sendPadMask(1 << Button.A);
 
   assert.equal(tvHost.padPeerMask, 0x06);
   assert.equal(tvHost.padSlotMasks[1], 1 << Button.RIGHT);
@@ -563,19 +565,40 @@ test('Phone-as-Controller (controllerOnly) skips ROM download and drives TV Host
   assert.equal(tvHost.padSlotMasks[2], 1 << Button.A);
   assert.equal(tvHost.padSlotPorts[2], 1);
 
+  // Spoof attempt on direct P2P channel: Phone 2 claims port 0 (P1), host rejects spoof and locks slot 2 -> port 1 (P2)
+  tvHost.handlePacket(new Uint8Array([NET_MSG.PAD_INPUT, (0 << 2) | 2, 1 << Button.START]), 2);
+  assert.equal(tvHost.padSlotPorts[2], 1);
+  assert.equal(tvHost.padSlotMasks[2], 1 << Button.START);
+
+  // Release clears keepalive cleanly
+  phone1.sendPadMask(0);
+  phone2.sendPadMask(0);
+
+  // Reliable ordered syncDc preferred over unordered dc for pad inputs
+  const syncSent = [];
+  const udpSent = [];
+  phone1.peers.set(0, {
+    dc: { readyState: 'open', bufferedAmount: 0, send: (p) => udpSent.push(new Uint8Array(p)) },
+    syncDc: { readyState: 'open', bufferedAmount: 0, send: (p) => syncSent.push(new Uint8Array(p)) },
+  });
+  phone1.sendPadMask(1 << Button.START);
+  phone1.sendPadMask(0);
+  assert.equal(syncSent.length, 2);
+  assert.equal(udpSent.length, 0);
+
   tvHost.peers.set(1, { dc: { readyState: 'open' } });
   tvHost.peers.set(2, { dc: { readyState: 'open' } });
   tvHost.rttMs = 3;
   assert.equal(tvHost.isLocalWifiP2P(), true);
 
-  // When Host plays as P1 (tvMode=false), remote pad targeting P2 merges cleanly during stepFrame
+  // When Host plays as P1 (tvMode=false), remote pad slot 1 is locked to P2 (even if spoofing port 0)
   const normalHostNes = new NES();
   const c2 = normalHostNes.loadROM(rom);
   const normalHost = new NetplayClient(normalHostNes);
   normalHost.mySlot = 0;
   normalHost.roomJoined = true;
   normalHost.playerMask = 0x03;
-  normalHost.handlePacket(new Uint8Array([NET_MSG.PAD_INPUT, (1 << 2) | 1, 1 << Button.DOWN]), null);
+  normalHost.handlePacket(new Uint8Array([NET_MSG.PAD_INPUT, (0 << 2) | 1, 1 << Button.DOWN]), null);
   normalHost.stepFrame(1 << Button.RIGHT);
   assert.equal(normalHostNes.controller1.state, 1 << Button.RIGHT);
   assert.equal(normalHostNes.controller2.state, 1 << Button.DOWN);

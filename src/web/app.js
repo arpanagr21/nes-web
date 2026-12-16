@@ -154,9 +154,9 @@ class EmulatorApp {
     });
     this.phonePadMode = false;
     this.phonePadPort = 0;
-    this.phonePadPortManual = false;
     this.tvModeHost = false;
     this.padPingTimer = null;
+    this.lastNetStatus = 'disconnected';
     this.currentRoomCode = '';
     this.currentRoomToken = '';
     this.currentHostToken = '';
@@ -198,12 +198,15 @@ class EmulatorApp {
   }
 
   applyCombinedTvMasks() {
-    const masks = [
-      this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0],
-      this.keyboardMask[1] | this.gamepadMask[1],
-      this.keyboardMask[2] | this.gamepadMask[2],
-      this.keyboardMask[3] | this.gamepadMask[3],
-    ];
+    const tvOnlyActive = this.netplay.isActive() && this.netplay.tvMode;
+    const masks = tvOnlyActive
+      ? [0, 0, 0, 0]
+      : [
+          this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0],
+          this.keyboardMask[1] | this.gamepadMask[1],
+          this.keyboardMask[2] | this.gamepadMask[2],
+          this.keyboardMask[3] | this.gamepadMask[3],
+        ];
     if (this.netplay.padPeerMask !== 0) {
       for (let s = 0; s < 4; s++) {
         if ((this.netplay.padPeerMask & (1 << s)) !== 0) {
@@ -222,7 +225,7 @@ class EmulatorApp {
     const p1 = this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0];
     this.localInputMask = p1;
     if (this.netplay.controllerOnly) {
-      this.netplay.sendPadMask(p1, this.phonePadPort);
+      this.netplay.sendPadMask(p1);
       return;
     }
     if (this.netplay.isActive() && !this.netplay.tvMode) {
@@ -339,7 +342,8 @@ class EmulatorApp {
 
     $('sel-input-delay').addEventListener('change', () => this.applyInputDelaySelection());
 
-    $('btn-host-room').addEventListener('click', () => this.hostRoom());
+    $('btn-host-tv')?.addEventListener('click', () => this.hostRoom({ tvMode: true }));
+    $('btn-host-room').addEventListener('click', () => this.hostRoom({ tvMode: false }));
     $('chk-net-tvonly')?.addEventListener('change', (e) => {
       const tvMode = e.target.checked;
       this.tvModeHost = tvMode;
@@ -354,7 +358,7 @@ class EmulatorApp {
           }
         } catch {}
       }
-      this.showToast(tvMode ? 'Screen-Only TV Mode: Phones take P1, P2...' : 'Host Playing Mode: Host=P1, Pads=P2+');
+      this.showToast(tvMode ? 'TV Screen Host: No Host player — Pads take P1, P2...' : 'Player Host Mode: You=P1, Pads=P2+');
     });
     $('btn-join-room').addEventListener('click', () => this.joinFromInput({ asPad: false }));
     $('btn-join-pad')?.addEventListener('click', () => this.joinFromInput({ asPad: true }));
@@ -362,15 +366,6 @@ class EmulatorApp {
     $('btn-copy-invite').addEventListener('click', () => this.copyInviteLink());
     $('btn-copy-pad-link')?.addEventListener('click', () => this.copyPadInviteLink());
     $('btn-exit-phone-pad')?.addEventListener('click', () => this.exitPhonePadMode());
-    document.querySelectorAll('.pad-port-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.phonePadPort = Number(btn.dataset.port) || 0;
-        this.phonePadPortManual = true;
-        this.updatePhonePadPortButtons();
-        this.syncInputs();
-        this.showToast(`Controller assigned to P${this.phonePadPort + 1}`);
-      });
-    });
 
     // Video & low-latency display options
     $('chk-crt').addEventListener('change', (e) => {
@@ -799,8 +794,10 @@ class EmulatorApp {
     }
   }
 
-  async hostRoom() {
-    const tvMode = Boolean($('chk-net-tvonly')?.checked);
+  async hostRoom({ tvMode = Boolean($('chk-net-tvonly')?.checked) } = {}) {
+    if ($('chk-net-tvonly')) {
+      $('chk-net-tvonly').checked = Boolean(tvMode);
+    }
     this.pendingInvite = null;
     if (!this.running || !this.currentCrc) {
       await this.launchDemoRom();
@@ -817,6 +814,7 @@ class EmulatorApp {
           crc32: this.currentCrc,
           code: customCode,
           fourScore,
+          tvOnly: Boolean(tvMode),
           discoverable,
           hostName: this.getPlayerName(),
           gameName: tvMode ? `${this.currentRomName} [TV]` : this.currentRomName,
@@ -956,20 +954,19 @@ class EmulatorApp {
     }
   }
 
-  updatePhonePadPortButtons() {
-    document.querySelectorAll('.pad-port-btn').forEach((btn) => {
-      const active = Number(btn.dataset.port) === this.phonePadPort;
-      btn.classList.toggle('active', active);
-      btn.classList.toggle('btn-gold', active);
-      btn.classList.toggle('btn-secondary', !active);
-    });
+  updatePhonePadBadge() {
+    const badge = $('phone-pad-player');
+    if (!badge) return;
+    const pNum = (this.phonePadPort & 0x03) + 1;
+    badge.textContent = `PLAYER ${pNum}`;
+    badge.classList.toggle('is-p2', pNum === 2);
+    badge.classList.toggle('is-p3', pNum >= 3);
   }
 
   enterPhonePadMode(roomCode) {
-    this.phonePadPortManual = false;
     this.setPhonePadUi(true);
     $('phone-pad-status').textContent = `ROOM ${roomCode} • CONNECTING...`;
-    this.updatePhonePadPortButtons();
+    if ($('phone-pad-player')) $('phone-pad-player').textContent = 'ASSIGNING...';
     if (this.padPingTimer) clearInterval(this.padPingTimer);
     this.padPingTimer = setInterval(() => this.updatePhonePadHudStatus(), 400);
   }
@@ -978,7 +975,11 @@ class EmulatorApp {
     const el = $('phone-pad-status');
     if (!el || !this.phonePadMode) return;
     if (!this.netplay.connected) {
-      el.textContent = 'RECONNECTING...';
+      el.textContent = this.lastNetStatus === 'reconnecting'
+        ? 'RECONNECTING...'
+        : this.lastNetStatus === 'disconnected'
+          ? 'ROOM ENDED • TAP ✕'
+          : 'CONNECTING...';
       return;
     }
     const modeTag = this.netplay.isLocalWifiP2P()
@@ -986,7 +987,8 @@ class EmulatorApp {
       : this.netplay.getTransportLabel() === 'P2P'
         ? 'DIRECT P2P'
         : 'CLOUD RELAY';
-    el.textContent = `P${this.phonePadPort + 1} • ${modeTag} • ${this.netplay.rttMs} MS`;
+    const pingPart = this.netplay.rttMs > 0 ? ` • ${this.netplay.rttMs} MS` : '';
+    el.textContent = `${modeTag}${pingPart}`;
   }
 
   exitPhonePadMode() {
@@ -1347,19 +1349,33 @@ class EmulatorApp {
     const url = this.getInviteUrl();
     if (!url) return;
     const padUrl = `${url}&pad=1`;
-    navigator.clipboard?.writeText(padUrl);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(padUrl).catch(() => {});
+    }
+    const input = $('net-share-link');
+    const prev = input.value;
+    input.value = padUrl;
+    input.select();
+    try { document.execCommand('copy'); } catch {}
+    input.value = prev;
     this.showToast(`Copied Phone Controller link for ${this.currentRoomCode}!`);
   }
 
   handleNetStatus(status) {
-    const active = status === 'connected' || status === 'fetching_rom' || status === 'synced' || status === 'reconnecting';
+    this.lastNetStatus = status;
+    const active =
+      status === 'connecting' ||
+      status === 'connected' ||
+      status === 'fetching_rom' ||
+      status === 'synced' ||
+      status === 'reconnecting';
     this.nes.setCheatsSuppressed(active);
     $('cheat-netplay-warn')?.classList.toggle('hidden', !active);
     $('net-host-row')?.classList.toggle('hidden', active);
     $('btn-host-room').parentElement?.classList.toggle('hidden', active);
     $('net-share-row').classList.toggle('hidden', !active);
     $('net-state').textContent = this.netplay.controllerOnly
-      ? 'REMOTE PAD ACTIVE'
+      ? (status === 'connecting' ? 'CONNECTING PAD...' : 'REMOTE PAD ACTIVE')
       : this.netplay.tvMode && status === 'connected'
         ? 'TV SCREEN READY'
         : status === 'fetching_rom'
@@ -1370,6 +1386,9 @@ class EmulatorApp {
     if (!active) {
       if (status === 'disconnected' && this.netplay.manualDisconnect) {
         try { sessionStorage.removeItem('nes-web-room-session'); } catch {}
+        if (this.phonePadMode) {
+          this.setPhonePadUi(false);
+        }
       }
       $('net-slot').textContent = '-';
       $('net-ping').textContent = '-';
@@ -1400,15 +1419,15 @@ class EmulatorApp {
     if (isAuth && this.netplay.tvMode && !tvOnly) {
       this.netplay.sendTvOnly(true);
     }
+    const activeTvOnly = isAuth ? this.netplay.tvMode : Boolean(tvOnly);
     if (this.netplay.controllerOnly) {
-      if (!this.phonePadPortManual) {
-        this.phonePadPort = tvOnly ? Math.max(0, (mySlot - 1) & 0x03) : (mySlot & 0x03);
-        this.updatePhonePadPortButtons();
-      }
-      $('net-state').textContent = `REMOTE PAD • P${this.phonePadPort + 1}`;
-      $('net-slot').textContent = `PAD ${mySlot}`;
+      this.phonePadPort = this.netplay.getLockedPortForSlot(mySlot);
+      this.updatePhonePadBadge();
+      this.syncInputs();
+      $('net-state').textContent = `LOCKED PAD • P${this.phonePadPort + 1}`;
+      $('net-slot').textContent = `PLAYER ${this.phonePadPort + 1}`;
       this.updatePhonePadHudStatus();
-      this.renderNetPlayers(playerMask, mySlot);
+      this.renderNetPlayers(playerMask, mySlot, activeTvOnly);
       return;
     }
     const waitingRom = !isAuth && roomCrc && this.currentCrc !== roomCrc;
@@ -1417,15 +1436,15 @@ class EmulatorApp {
       : waitingRom
         ? 'FETCHING ROM P2P...'
         : `ROOM ${this.currentRoomCode}`;
-    $('net-slot').textContent = isAuth && this.netplay.tvMode ? 'TV SCREEN' : `P${mySlot + 1}${isAuth ? ' (HOST)' : ''}`;
+    $('net-slot').textContent = isAuth && this.netplay.tvMode ? 'TV SCREEN (NO HOST PLAYER)' : `P${mySlot + 1}${isAuth ? ' (HOST)' : ''}`;
     $('chk-net-fourscore').checked = fourScore;
     $('chk-fourscore').checked = fourScore;
     $('chk-net-fourscore').disabled = !isAuth;
     if ($('chk-net-tvonly')) {
-      $('chk-net-tvonly').checked = isAuth ? this.netplay.tvMode : Boolean(tvOnly);
+      $('chk-net-tvonly').checked = activeTvOnly;
       $('chk-net-tvonly').disabled = !isAuth;
     }
-    this.renderNetPlayers(playerMask, mySlot);
+    this.renderNetPlayers(playerMask, mySlot, activeTvOnly);
     if (waitingRom) {
       this.storage.getRom(roomCrc).then(async (stored) => {
         if (stored?.bytes && this.currentCrc !== roomCrc) {
@@ -1438,11 +1457,12 @@ class EmulatorApp {
     }
   }
 
-  renderNetPlayers(mask, mySlot) {
+  renderNetPlayers(mask, mySlot, tvOnly = false) {
     const els = $('net-players').querySelectorAll('.p-badge');
     els.forEach((el, i) => {
-      const joined = (mask & (1 << i)) !== 0;
-      const isYou = i === mySlot;
+      const slotIdx = tvOnly ? (i + 1) : i;
+      const joined = slotIdx < 4 && (mask & (1 << slotIdx)) !== 0;
+      const isYou = mySlot >= 0 && slotIdx === mySlot && !(tvOnly && mySlot === this.netplay.authoritySlot);
       el.classList.toggle('joined', joined);
       el.classList.toggle('you', isYou);
       el.textContent = isYou ? `P${i + 1}*` : `P${i + 1}`;

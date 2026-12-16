@@ -110,6 +110,8 @@ export class NetplayClient {
     this.padSlotMasks = new Uint8Array(4);
     this.padSlotPorts = new Uint8Array(4);
     this.padPkt = new Uint8Array(3);
+    this.lastPadMask = 0;
+    this.padKeepaliveTimer = null;
 
     this.localRomBytes = null;
     this.localRomName = '';
@@ -256,8 +258,10 @@ export class NetplayClient {
     this.padPeerMask = 0;
     this.padSlotMasks.fill(0);
     this.padSlotPorts.fill(0);
+    this.lastPadMask = 0;
     const sep = wsUrl.includes('?') ? '&' : '?';
     this.wsUrl = wsUrl.includes('pk=') ? wsUrl : `${wsUrl}${sep}pk=${encodeURIComponent(this.playerKey)}`;
+    this.onStatus('connecting');
     this.openSocket(true);
   }
 
@@ -382,6 +386,10 @@ export class NetplayClient {
       clearInterval(this.romWsRetryTimer);
       this.romWsRetryTimer = null;
     }
+    if (this.padKeepaliveTimer) {
+      clearInterval(this.padKeepaliveTimer);
+      this.padKeepaliveTimer = null;
+    }
   }
 
   sendBytes(bytes) {
@@ -424,10 +432,24 @@ export class NetplayClient {
     this.sendBytes(new Uint8Array([NET_MSG.FOUR_SCORE, enabled ? 1 : 0]));
   }
 
+  getLockedPortForSlot(slot) {
+    if (slot <= 0) return 0;
+    const tvOnly = this.mySlot === this.authoritySlot ? this.tvMode : this.remoteTvOnly;
+    return tvOnly ? ((slot - 1) & 0x03) : (slot & 0x03);
+  }
+
   sendTvOnly(enabled) {
     this.tvMode = Boolean(enabled);
-    if (this.mySlot === this.authoritySlot && this.connected) {
-      this.sendBytes(new Uint8Array([NET_MSG.HOST_MODE, enabled ? 1 : 0]));
+    for (let s = 1; s < 4; s++) {
+      if ((this.padPeerMask & (1 << s)) !== 0) {
+        this.padSlotPorts[s] = this.getLockedPortForSlot(s);
+      }
+    }
+    if (this.mySlot === this.authoritySlot) {
+      this.onPadInput({ slot: -1, port: 0, mask: 0 });
+      if (this.connected) {
+        this.sendBytes(new Uint8Array([NET_MSG.HOST_MODE, this.tvMode ? 1 : 0]));
+      }
     }
   }
 
@@ -498,6 +520,17 @@ export class NetplayClient {
         this.remoteTvOnly = (pkt[3] & 2) !== 0;
         this.authoritySlot = pkt.length >= 5 ? pkt[4] : 0;
         this.padPeerMask &= this.playerMask;
+        for (let s = 0; s < 4; s++) {
+          if ((this.padPeerMask & (1 << s)) === 0) {
+            this.padSlotMasks[s] = 0;
+            this.padSlotPorts[s] = 0;
+          } else {
+            this.padSlotPorts[s] = this.getLockedPortForSlot(s);
+          }
+        }
+        if (this.mySlot === this.authoritySlot) {
+          this.onPadInput({ slot: -1, port: 0, mask: 0 });
+        }
         if (pkt.length >= 13 && this.textDecoder) {
           this.roomCrc = this.textDecoder.decode(pkt.subarray(5, 13)).toLowerCase();
         }
@@ -770,7 +803,7 @@ export class NetplayClient {
         if (pkt.length !== 3 || this.controllerOnly) return;
         const rawMeta = pkt[1];
         const sender = fromPeerSlot !== null ? fromPeerSlot : (rawMeta & 0x03);
-        const port = (rawMeta >> 2) & 0x03;
+        const port = this.getLockedPortForSlot(sender);
         const mask = pkt[2] & 0xff;
         this.lastHeardAt[sender] = Date.now();
         this.padPeerMask |= (1 << sender);
@@ -1062,16 +1095,43 @@ export class NetplayClient {
     return this.getTransportLabel() === 'P2P' && this.rttMs > 0 && this.rttMs <= 20;
   }
 
-  sendPadMask(mask, targetPort = null) {
+  sendPadMask(mask) {
+    const clean = mask & 0xff;
+    this.lastPadMask = clean;
     if (!this.controllerOnly || !this.roomJoined) return;
-    const port = targetPort !== null ? (targetPort & 0x03) : Math.max(0, (this.mySlot - 1) & 0x03);
+    const port = this.getLockedPortForSlot(this.mySlot);
     this.padPkt[0] = NET_MSG.PAD_INPUT;
     this.padPkt[1] = ((port & 0x03) << 2) | (this.mySlot & 0x03);
-    this.padPkt[2] = mask & 0xff;
+    this.padPkt[2] = clean;
+
+    if (clean !== 0 && !this.padKeepaliveTimer) {
+      this.padKeepaliveTimer = setInterval(() => {
+        if (!this.controllerOnly || !this.roomJoined || this.lastPadMask === 0) {
+          clearInterval(this.padKeepaliveTimer);
+          this.padKeepaliveTimer = null;
+          return;
+        }
+        this.dispatchPadPacket(this.lastPadMask);
+      }, 150);
+      this.padKeepaliveTimer.unref?.();
+    } else if (clean === 0 && this.padKeepaliveTimer) {
+      clearInterval(this.padKeepaliveTimer);
+      this.padKeepaliveTimer = null;
+    }
+
+    this.dispatchPadPacket(clean);
+  }
+
+  dispatchPadPacket(cleanMask) {
+    const port = this.getLockedPortForSlot(this.mySlot);
+    this.padPkt[0] = NET_MSG.PAD_INPUT;
+    this.padPkt[1] = ((port & 0x03) << 2) | (this.mySlot & 0x03);
+    this.padPkt[2] = cleanMask & 0xff;
     const authPeer = this.peers.get(this.authoritySlot);
-    if (authPeer?.dc?.readyState === 'open' && authPeer.dc.bufferedAmount < 65536) {
+    // Use reliable ordered syncDc over P2P (or WS fallback) so single-shot button presses & releases never drop
+    if (authPeer?.syncDc?.readyState === 'open' && authPeer.syncDc.bufferedAmount < 65536) {
       try {
-        authPeer.dc.send(this.padPkt);
+        authPeer.syncDc.send(this.padPkt);
         return;
       } catch {}
     }
@@ -1258,6 +1318,9 @@ export class NetplayClient {
     dc.onopen = () => {
       if (this.peers.get(peerSlot) !== state) return;
       this.maybeRequestP2PRom();
+      if (this.controllerOnly && peerSlot === this.authoritySlot) {
+        this.dispatchPadPacket(this.lastPadMask);
+      }
     };
     dc.onmessage = (ev) => {
       if (this.peers.get(peerSlot) !== state) return;
@@ -1285,6 +1348,10 @@ export class NetplayClient {
     if (this.romWsRetryTimer) {
       clearInterval(this.romWsRetryTimer);
       this.romWsRetryTimer = null;
+    }
+    if (this.padKeepaliveTimer) {
+      clearInterval(this.padKeepaliveTimer);
+      this.padKeepaliveTimer = null;
     }
   }
 

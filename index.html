@@ -88,8 +88,7 @@
                   </div>
                 </div>
 
-                <!-- 8-Bit Toast Banner -->
-                <div class="toast" id="toast"></div>
+                <!-- TV screen wrapper end -->
               </div>
             </div>
 
@@ -116,13 +115,9 @@
 
           <!-- Classic NES Faceplate Virtual Controller -->
           <div class="phone-pad-hud hidden" id="phone-pad-hud">
+            <span class="pad-player-badge" id="phone-pad-player">P1</span>
             <span class="phone-pad-status" id="phone-pad-status">CONNECTING...</span>
-            <div class="phone-pad-ports" role="group" aria-label="Controller Port">
-              <button type="button" class="btn btn-xs btn-gold pad-port-btn active" data-port="0">P1</button>
-              <button type="button" class="btn btn-xs btn-secondary pad-port-btn" data-port="1">P2</button>
-              <button type="button" class="btn btn-xs btn-secondary pad-port-btn" data-port="2">P3</button>
-              <button type="button" class="btn btn-xs btn-danger" id="btn-exit-phone-pad" title="Disconnect remote controller">✕</button>
-            </div>
+            <button type="button" class="btn btn-xs btn-danger" id="btn-exit-phone-pad" title="Disconnect remote controller">✕</button>
           </div>
           <div class="virtual-pad pixel-box hidden" id="virtual-pad">
             <div class="dpad">
@@ -272,9 +267,10 @@
                   <span>DISCOVERABLE</span>
                 </label>
               </div>
-              <div class="net-host-row">
+              <div class="net-host-row" id="net-host-row">
                 <input type="text" id="net-custom-code" maxlength="12" placeholder="Room name (optional, e.g. MOJ1)" />
-                <button class="btn btn-primary btn-sm" id="btn-host-room">HOST ROOM</button>
+                <button class="btn btn-gold btn-sm" id="btn-host-tv" title="Laptop is TV screen only; phones join locked as P1, P2...">HOST TV</button>
+                <button class="btn btn-primary btn-sm" id="btn-host-room" title="Laptop plays P1; friend joins as P2">HOST P1</button>
               </div>
 
               <div class="net-share-row hidden" id="net-share-row">
@@ -445,6 +441,8 @@
     </div>
   </div>
 
+  <!-- 8-Bit Toast Banner (always visible in TV and Phone Pad modes) -->
+  <div class="toast" id="toast"></div>
   <script type="module" src="src/web/app.js"></script>
 </body>
 </html>

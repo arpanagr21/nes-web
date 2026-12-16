@@ -443,7 +443,7 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 		t.Fatalf("expected ROOM_INFO with host crc cafe1234 for guest with mismatched local ROM, got %v", wrongInfo)
 	}
 
-	// 7. Phone Controller mode sends 3-byte MsgPadInput directly to AuthoritySlot with authoritative sender slot stamped
+	// 7. Phone Controller mode stamps server-locked port (in host-playing mode: slot 1 -> P2 = port 1) even if client tries to spoof port 0
 	writeClientMaskedBinary(t, cGuest, []byte{repository.MsgPadInput, (0 << 2) | 3, 0x81})
 	var gotPad []byte
 	for tries := 0; tries < 5; tries++ {
@@ -453,11 +453,11 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 			break
 		}
 	}
-	if len(gotPad) != 3 || (gotPad[1]&0x03) != 1 || ((gotPad[1]>>2)&0x03) != 0 || gotPad[2] != 0x81 {
-		t.Fatalf("expected MsgPadInput stamped with slot=1 targetPort=0 mask=0x81, got %v", gotPad)
+	if len(gotPad) != 3 || (gotPad[1]&0x03) != 1 || ((gotPad[1]>>2)&0x03) != 1 || gotPad[2] != 0x81 {
+		t.Fatalf("expected MsgPadInput server-locked to slot=1 port=1 (P2) mask=0x81, got %v", gotPad)
 	}
 
-	// 8. Host can toggle Screen-Only TV mode (bit 1 of ROOM_INFO flags) live via MsgHostMode
+	// 8. Host can toggle Screen-Only TV mode (bit 1 of ROOM_INFO flags) live via MsgHostMode, locking Pad 1 -> P1 (port 0) & Pad 2 -> P2 (port 1)
 	writeClientMaskedBinary(t, c1, []byte{repository.MsgHostMode, 1})
 	var gotMode []byte
 	for tries := 0; tries < 5; tries++ {
@@ -469,5 +469,26 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	}
 	if gotMode == nil {
 		t.Fatal("guest did not receive ROOM_INFO with tvOnly flag after MsgHostMode")
+	}
+
+	// Verify Pad 1 (slot 1) is now server-locked to P1 (port 0) even if spoofing port 2, and Pad 2 (slot 2) is locked to P2 (port 1) even if spoofing port 0
+	writeClientMaskedBinary(t, cGuest, []byte{repository.MsgPadInput, (2 << 2) | 1, 0x08})
+	writeClientMaskedBinary(t, cWrongRom, []byte{repository.MsgPadInput, (0 << 2) | 2, 0x80})
+	var pad1, pad2 []byte
+	for tries := 0; tries < 8 && (pad1 == nil || pad2 == nil); tries++ {
+		p := readServerBinary(t, br1)
+		if p[0] == repository.MsgPadInput {
+			if (p[1] & 0x03) == 1 {
+				pad1 = p
+			} else if (p[1] & 0x03) == 2 {
+				pad2 = p
+			}
+		}
+	}
+	if len(pad1) != 3 || ((pad1[1]>>2)&0x03) != 0 || pad1[2] != 0x08 {
+		t.Fatalf("expected TV mode Pad 1 locked to port=0 (P1) mask=0x08, got %v", pad1)
+	}
+	if len(pad2) != 3 || ((pad2[1]>>2)&0x03) != 1 || pad2[2] != 0x80 {
+		t.Fatalf("expected TV mode Pad 2 locked to port=1 (P2) mask=0x80, got %v", pad2)
 	}
 }

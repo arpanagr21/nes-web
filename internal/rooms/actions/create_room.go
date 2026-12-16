@@ -60,6 +60,9 @@ func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dt
 		}
 		return nil, err
 	}
+	if in.TvOnly {
+		room.SetTvOnly(true)
+	}
 	return &dto.CreateRoomResponse{
 		Code:         room.Code,
 		Token:        room.Token,
@@ -67,6 +70,7 @@ func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dt
 		Crc32:        room.Crc32,
 		MaxPlayers:   repository.MaxPlayersPerRoom,
 		Discoverable: room.Discoverable,
+		TvOnly:       in.TvOnly,
 	}, nil
 }
 

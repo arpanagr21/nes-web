@@ -4,6 +4,7 @@ type CreateRoomRequest struct {
 	Crc32        string   `json:"crc32"`
 	Code         string   `json:"code,omitempty"`
 	FourScore    bool     `json:"fourScore"`
+	TvOnly       bool     `json:"tvOnly,omitempty"`
 	Discoverable *bool    `json:"discoverable,omitempty"`
 	HostName     string   `json:"hostName,omitempty"`
 	GameName     string   `json:"gameName,omitempty"`
@@ -18,6 +19,7 @@ type CreateRoomResponse struct {
 	Crc32        string `json:"crc32"`
 	MaxPlayers   int    `json:"maxPlayers"`
 	Discoverable bool   `json:"discoverable"`
+	TvOnly       bool   `json:"tvOnly"`
 }
 
 type NearbyRoomItem struct {

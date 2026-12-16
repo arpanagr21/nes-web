@@ -148,6 +148,22 @@ func (r *Room) updateAuthorityLocked() {
 	r.AuthoritySlot = 0
 }
 
+func (r *Room) SetTvOnly(v bool) {
+	r.mu.Lock()
+	r.TvOnly = v
+	r.mu.Unlock()
+}
+
+func (r *Room) lockedPadPortLocked(slot int) int {
+	if slot <= 0 {
+		return 0
+	}
+	if r.TvOnly {
+		return (slot - 1) & 0x03
+	}
+	return slot & 0x03
+}
+
 func (r *Room) broadcastRoomInfoLocked() {
 	mask := r.playerMaskLocked()
 	var fs byte
@@ -814,15 +830,16 @@ func (c *Client) handleMessage(msg []byte) {
 		}
 
 	case MsgPadInput:
-		// [0x11][(targetPort<<2)|senderSlot][mask] -> ultra-light Phone-as-Controller input to authority
+		// [0x11][(lockedPort<<2)|senderSlot][mask] -> server enforces locked port per slot so no client can switch/hijack another player
 		if len(msg) != 3 {
 			return
 		}
 		c.room.mu.Lock()
+		lockedPort := c.room.lockedPadPortLocked(c.slot)
 		auth := c.room.players[c.room.AuthoritySlot]
 		c.room.mu.Unlock()
 		if auth != nil && auth != c {
-			auth.enqueue([]byte{MsgPadInput, (msg[1] & 0x0c) | byte(c.slot&0x03), msg[2]})
+			auth.enqueue([]byte{MsgPadInput, byte((lockedPort&0x03)<<2) | byte(c.slot&0x03), msg[2]})
 		}
 	}
 }
