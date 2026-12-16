@@ -49,7 +49,11 @@ class AudioEngine {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
 
-    this.ctx = new AudioCtx();
+    try {
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+    } catch {
+      this.ctx = new AudioCtx();
+    }
     nes.apu.setSampleRate(this.ctx.sampleRate);
 
     this.gainNode = this.ctx.createGain();

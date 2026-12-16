@@ -155,12 +155,21 @@ func (c *Conn) WritePing() error {
 func (c *Conn) writeFrameLocked(opcode byte, payload []byte) error {
 	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	n := len(payload)
+	if n <= 125 {
+		var frame [127]byte
+		frame[0] = 0x80 | (opcode & 0x0f)
+		frame[1] = byte(n)
+		if n > 0 {
+			copy(frame[2:], payload)
+		}
+		_, err := c.conn.Write(frame[:2+n])
+		return err
+	}
+
 	var header [10]byte
 	header[0] = 0x80 | (opcode & 0x0f)
 	hLen := 2
-	if n < 126 {
-		header[1] = byte(n)
-	} else if n <= 65535 {
+	if n <= 65535 {
 		header[1] = 126
 		binary.BigEndian.PutUint16(header[2:4], uint16(n))
 		hLen = 4
@@ -172,10 +181,8 @@ func (c *Conn) writeFrameLocked(opcode byte, payload []byte) error {
 	if _, err := c.conn.Write(header[:hLen]); err != nil {
 		return err
 	}
-	if n > 0 {
-		if _, err := c.conn.Write(payload); err != nil {
-			return err
-		}
+	if _, err := c.conn.Write(payload); err != nil {
+		return err
 	}
 	return nil
 }

@@ -12,9 +12,49 @@ export const NET_MSG = {
   RESYNC_REQ: 0x09,
   CHECKPOINT: 0x0a,
   SIGNAL: 0x0b,
+  P2P_INPUT: 0x0c,
 };
 
 const RING_SIZE = 64;
+
+export function compressZeroRLE(src, dst) {
+  let o = 0;
+  const n = src.length;
+  for (let i = 0; i < n; ) {
+    const b = src[i];
+    if (b === 0) {
+      let run = 1;
+      while (i + run < n && src[i + run] === 0 && run < 255) {
+        run++;
+      }
+      dst[o++] = 0;
+      dst[o++] = run;
+      i += run;
+    } else {
+      dst[o++] = b;
+      i++;
+    }
+  }
+  return o;
+}
+
+export function decompressZeroRLE(src, dst, expectedLen) {
+  let o = 0;
+  const n = src.length;
+  for (let i = 0; i < n && o < expectedLen; i++) {
+    const b = src[i];
+    if (b === 0) {
+      const count = src[++i];
+      if (count === undefined) break;
+      const end = Math.min(expectedLen, o + count);
+      dst.fill(0, o, end);
+      o = end;
+    } else {
+      dst[o++] = b;
+    }
+  }
+  return o;
+}
 
 function makePlayerKey() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -80,11 +120,16 @@ export class NetplayClient {
     // Reusable binary packet buffers
     this.inputPkt = new Uint8Array(10);
     this.inputDv = new DataView(this.inputPkt.buffer);
+    this.p2pInputPkt = new Uint8Array(7);
+    this.p2pInputDv = new DataView(this.p2pInputPkt.buffer);
     this.pingPkt = new Uint8Array(9);
     this.pingDv = new DataView(this.pingPkt.buffer);
+    this.pongPkt = new Uint8Array(9);
     this.hashPkt = new Uint8Array(9);
     this.hashDv = new DataView(this.hashPkt.buffer);
-    this.syncBuf = new Uint8Array(5 + BINARY_STATE_MAX_BYTES);
+    this.rawSyncScratch = new Uint8Array(BINARY_STATE_MAX_BYTES);
+    this.decompBuf = new Uint8Array(BINARY_STATE_MAX_BYTES);
+    this.syncBuf = new Uint8Array(12 + BINARY_STATE_MAX_BYTES * 2);
     this.syncDv = new DataView(this.syncBuf.buffer);
 
     this.pingTimer = null;
@@ -221,6 +266,29 @@ export class NetplayClient {
   sendPing() {
     this.pingPkt[0] = NET_MSG.PING;
     this.pingDv.setFloat64(1, performance.now(), true);
+
+    if (this.roomJoined) {
+      const targetSlot = this.mySlot !== this.authoritySlot ? this.authoritySlot : -1;
+      if (targetSlot >= 0) {
+        const dc = this.peers.get(targetSlot)?.dc;
+        if (dc?.readyState === 'open') {
+          try {
+            dc.send(this.pingPkt);
+            return;
+          } catch {}
+        }
+      } else {
+        for (const [, state] of this.peers) {
+          if (state.dc?.readyState === 'open') {
+            try {
+              state.dc.send(this.pingPkt);
+              return;
+            } catch {}
+          }
+        }
+      }
+    }
+
     this.sendBytes(this.pingPkt);
   }
 
@@ -237,13 +305,25 @@ export class NetplayClient {
 
   sendStatePacket(msgType) {
     if (this.mySlot !== this.authoritySlot || !this.nes.cartridge) return;
-    const len = this.nes.saveBinaryState(this.syncBuf.subarray(5));
+    const rawLen = this.nes.saveBinaryState(this.rawSyncScratch);
     this.syncBuf[0] = msgType;
     this.syncDv.setUint32(1, this.frame >>> 0, true);
-    this.sendBytes(this.syncBuf.subarray(0, 5 + len));
+
+    const rleLen = compressZeroRLE(this.rawSyncScratch.subarray(0, rawLen), this.syncBuf.subarray(12));
+    if (7 + rleLen < rawLen) {
+      this.syncBuf[5] = 0x4e; // 'N'
+      this.syncBuf[6] = 0x53; // 'S'
+      this.syncBuf[7] = 0x5a; // 'Z' (Zero-RLE compressed)
+      this.syncDv.setUint32(8, rawLen >>> 0, true);
+      this.sendBytes(this.syncBuf.subarray(0, 12 + rleLen));
+      return;
+    }
+
+    this.syncBuf.set(this.rawSyncScratch.subarray(0, rawLen), 5);
+    this.sendBytes(this.syncBuf.subarray(0, 5 + rawLen));
   }
 
-  handlePacket(pkt) {
+  handlePacket(pkt, fromPeerSlot = null) {
     if (pkt.length === 0) return;
     const type = pkt[0];
     const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
@@ -281,10 +361,36 @@ export class NetplayClient {
         break;
       }
 
+      case NET_MSG.PING: {
+        if (fromPeerSlot === null || pkt.length !== 9) return;
+        const peer = this.peers.get(fromPeerSlot);
+        if (peer?.dc?.readyState === 'open') {
+          this.pongPkt.set(pkt);
+          this.pongPkt[0] = NET_MSG.PONG;
+          try { peer.dc.send(this.pongPkt); } catch {}
+        }
+        break;
+      }
+
       case NET_MSG.PONG: {
         if (pkt.length !== 9) return;
         const sentAt = dv.getFloat64(1, true);
         this.rttMs = Math.max(1, Math.round(performance.now() - sentAt));
+        break;
+      }
+
+      case NET_MSG.P2P_INPUT: {
+        if (fromPeerSlot === null || pkt.length !== 7) return;
+        const lo = dv.getUint16(1, true);
+        const ref = this.confirmedFrame[fromPeerSlot] >= 0 ? this.confirmedFrame[fromPeerSlot] : this.frame;
+        let frame = (ref & ~0xffff) | lo;
+        if (frame - ref > 32768) frame -= 0x10000;
+        else if (ref - frame > 32768) frame += 0x10000;
+        if (frame < 0) return;
+        for (let k = 3; k >= 1; k--) {
+          if (frame >= k) this.onRemoteInput(fromPeerSlot, frame - k, pkt[3 + k]);
+        }
+        this.onRemoteInput(fromPeerSlot, frame, pkt[3]);
         break;
       }
 
@@ -327,7 +433,18 @@ export class NetplayClient {
           return;
         }
         const hostFrame = dv.getUint32(1, true);
-        this.nes.loadBinaryState(pkt.subarray(5));
+        const payload = pkt.subarray(5);
+        if (payload.length >= 7 && payload[0] === 0x4e && payload[1] === 0x53 && payload[2] === 0x5a) {
+          const rawLen = dv.getUint32(8, true);
+          if (rawLen <= this.decompBuf.length) {
+            decompressZeroRLE(payload.subarray(7), this.decompBuf, rawLen);
+            this.nes.loadBinaryState(this.decompBuf.subarray(0, rawLen));
+          } else {
+            return;
+          }
+        } else {
+          this.nes.loadBinaryState(payload);
+        }
         this.resetSyncState(hostFrame);
         this.onStatus('synced');
         break;
@@ -496,13 +613,25 @@ export class NetplayClient {
     this.inputs[this.mySlot][targetFrame & 255] = localMask & 0xff;
     this.confirmedFrame[this.mySlot] = targetFrame;
 
+    const m0 = localMask & 0xff;
+    const m1 = targetFrame >= 1 ? this.inputs[this.mySlot][(targetFrame - 1) & 255] : 0;
+    const m2 = targetFrame >= 2 ? this.inputs[this.mySlot][(targetFrame - 2) & 255] : 0;
+    const m3 = targetFrame >= 3 ? this.inputs[this.mySlot][(targetFrame - 3) & 255] : 0;
+
     this.inputPkt[0] = NET_MSG.INPUT;
     this.inputPkt[1] = this.mySlot;
     this.inputDv.setUint32(2, targetFrame >>> 0, true);
-    this.inputPkt[6] = localMask & 0xff;
-    this.inputPkt[7] = targetFrame >= 1 ? this.inputs[this.mySlot][(targetFrame - 1) & 255] : 0;
-    this.inputPkt[8] = targetFrame >= 2 ? this.inputs[this.mySlot][(targetFrame - 2) & 255] : 0;
-    this.inputPkt[9] = targetFrame >= 3 ? this.inputs[this.mySlot][(targetFrame - 3) & 255] : 0;
+    this.inputPkt[6] = m0;
+    this.inputPkt[7] = m1;
+    this.inputPkt[8] = m2;
+    this.inputPkt[9] = m3;
+
+    this.p2pInputPkt[0] = NET_MSG.P2P_INPUT;
+    this.p2pInputDv.setUint16(1, targetFrame & 0xffff, true);
+    this.p2pInputPkt[3] = m0;
+    this.p2pInputPkt[4] = m1;
+    this.p2pInputPkt[5] = m2;
+    this.p2pInputPkt[6] = m3;
     this.sendInputPacket();
 
     // 2. Rollback & headless catch-up if any remote input mispredicted
@@ -576,7 +705,7 @@ export class NetplayClient {
       const peer = this.peers.get(s);
       if (peer?.dc?.readyState === 'open' && peer.dc.bufferedAmount < 65536) {
         try {
-          peer.dc.send(this.inputPkt);
+          peer.dc.send(this.p2pInputPkt);
           continue;
         } catch {}
       }
@@ -703,7 +832,7 @@ export class NetplayClient {
     dc.onmessage = (ev) => {
       if (this.peers.get(peerSlot) !== state) return;
       if (ev.data instanceof ArrayBuffer) {
-        this.handlePacket(new Uint8Array(ev.data));
+        this.handlePacket(new Uint8Array(ev.data), peerSlot);
       }
     };
     dc.onclose = () => {

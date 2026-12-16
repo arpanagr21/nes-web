@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { NES } from '../src/nes/nes.js';
 import { Button } from '../src/nes/controller.js';
 import { createBuiltInMazeRom } from '../src/nes/demo-rom.js';
-import { NetplayClient } from '../src/nes/netplay.js';
+import { NetplayClient, NET_MSG, compressZeroRLE, decompressZeroRLE } from '../src/nes/netplay.js';
 
 test('NetplayClient 2P/4P rollback converges to bit-identical state after late packets', () => {
   const nesHost = new NES();
@@ -204,4 +204,64 @@ test('NetplayClient applies out-of-order delayed frame even after later frame br
   assert.equal(client.rollbackToFrame, 1);
   client.stepFrame(0);
   assert.ok(client.rollbackCount >= 1);
+});
+
+test('Zero-RLE compresses STATE_SYNC dramatically and restores bit-exact state', () => {
+  const nesHost = new NES();
+  const nesGuest = new NES();
+  const rom = createBuiltInMazeRom();
+  nesHost.loadROM(rom);
+  nesGuest.loadROM(rom);
+
+  const host = new NetplayClient(nesHost);
+  const guest = new NetplayClient(nesGuest);
+  host.handlePacket(new Uint8Array([0x04, 0, 0x03, 0, 0]));
+  guest.handlePacket(new Uint8Array([0x04, 1, 0x03, 0, 0]));
+
+  for (let i = 0; i < 10; i++) host.stepFrame(1 << Button.RIGHT);
+  let sentSync = null;
+  host.sendBytes = (bytes) => { sentSync = new Uint8Array(bytes); };
+  host.sendStatePacket(NET_MSG.STATE_SYNC);
+
+  assert.ok(sentSync && sentSync[0] === NET_MSG.STATE_SYNC);
+  assert.equal(sentSync[7], 0x5a, 'STATE_SYNC should use NSZ RLE compression');
+  assert.ok(sentSync.length < 4000, `Expected compressed state < 4KB, got ${sentSync.length}`);
+
+  guest.handlePacket(sentSync);
+  assert.equal(guest.frame, host.frame);
+  assert.equal(nesGuest.stateHash(), nesHost.stateHash());
+
+  // Direct round-trip check with alternating + long zero runs
+  const sample = new Uint8Array(600);
+  sample[0] = 1; sample[305] = 0xff; sample[599] = 7;
+  const enc = new Uint8Array(1200);
+  const dec = new Uint8Array(600);
+  const encLen = compressZeroRLE(sample, enc);
+  const decLen = decompressZeroRLE(enc.subarray(0, encLen), dec, sample.length);
+  assert.equal(decLen, sample.length);
+  assert.deepEqual(dec, sample);
+});
+
+test('P2P 7B micro-input decodes 16-bit wrapped frames and heals prior missed frame', () => {
+  const nes = new NES();
+  nes.loadROM(createBuiltInMazeRom());
+  const client = new NetplayClient(nes);
+  client.handlePacket(new Uint8Array([0x04, 0, 0x03, 0, 0]));
+  client.resetSyncState(65535);
+
+  // Send P2P micro-input for frame 65537 (lo = 1) carrying m0=0x40(65537), m1=0x20(65536), m2=0x10(65535)
+  const p2p = new Uint8Array(7);
+  const dv = new DataView(p2p.buffer);
+  p2p[0] = NET_MSG.P2P_INPUT;
+  dv.setUint16(1, 1, true); // 65537 & 0xffff
+  p2p[3] = 0x40;
+  p2p[4] = 0x20;
+  p2p[5] = 0x10;
+  p2p[6] = 0x00;
+
+  client.handlePacket(p2p, 1);
+  assert.equal(client.confirmedFrame[1], 65537);
+  assert.equal(client.inputs[1][65535 & 255], 0x10);
+  assert.equal(client.inputs[1][65536 & 255], 0x20);
+  assert.equal(client.inputs[1][65537 & 255], 0x40);
 });
