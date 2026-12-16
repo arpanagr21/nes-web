@@ -153,6 +153,8 @@ class EmulatorApp {
     this.lastNearbyScope = 'wan';
     this.lastNearbyHint = '';
     this.nearbyTimer = null;
+    this.cachedStunIps = null;
+    this.stunProbePromise = null;
     this.cheats = [];
     this.ramPrevSnapshot = null;
     this.ramCandidates = null;
@@ -601,6 +603,7 @@ class EmulatorApp {
       const fourScore = $('chk-net-fourscore').checked;
       const customCode = $('net-custom-code').value.trim();
       const discoverable = $('chk-net-discoverable').checked;
+      const altIps = discoverable ? await this.probeStunIps(600) : [];
       const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -611,6 +614,7 @@ class EmulatorApp {
           discoverable,
           hostName: this.getPlayerName(),
           gameName: this.currentRomName,
+          altIps,
         }),
       });
       if (!resp.ok) {
@@ -728,9 +732,57 @@ class EmulatorApp {
     }
   }
 
+  probeStunIps(timeoutMs = 700) {
+    if (this.cachedStunIps) return Promise.resolve(this.cachedStunIps);
+    if (this.stunProbePromise) return this.stunProbePromise;
+    if (typeof RTCPeerConnection === 'undefined') return Promise.resolve([]);
+
+    this.stunProbePromise = new Promise((resolve) => {
+      const ips = new Set();
+      let done = false;
+      let pc;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        try { pc?.close(); } catch {}
+        this.cachedStunIps = Array.from(ips).slice(0, 4);
+        resolve(this.cachedStunIps);
+      };
+      try {
+        pc = new RTCPeerConnection({
+          iceServers: [
+            { urls: 'stun:74.125.250.129:19302' },
+            { urls: 'stun:stun.cloudflare.com:3478' },
+          ],
+        });
+        pc.createDataChannel('probe');
+        pc.onicecandidate = (ev) => {
+          const c = ev.candidate?.candidate;
+          if (!c) {
+            finish();
+            return;
+          }
+          const parts = c.split(' ');
+          const ip = parts[4];
+          const typ = parts[7];
+          if (ip && !ip.endsWith('.local') && typ === 'srflx') {
+            ips.add(ip);
+          }
+        };
+        pc.createOffer().then((d) => pc.setLocalDescription(d)).catch(finish);
+      } catch {
+        finish();
+      }
+      setTimeout(finish, timeoutMs);
+    });
+    return this.stunProbePromise;
+  }
+
   async scanNearbyRooms() {
     try {
-      const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/nearby`);
+      const altIps = await this.probeStunIps(600);
+      const qs = altIps.length > 0 ? `?alt=${encodeURIComponent(altIps.join(','))}` : '';
+      const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/nearby${qs}`);
       if (!resp.ok) return;
       const data = await resp.json();
       this.nearbyRooms = Array.isArray(data.rooms) ? data.rooms : [];

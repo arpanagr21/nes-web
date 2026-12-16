@@ -21,7 +21,7 @@ func NewNearbyRoomsAction(store *repository.RoomStore, trustProxy bool) *NearbyR
 	return &NearbyRoomsAction{store: store, trustProxy: trustProxy}
 }
 
-func (a *NearbyRoomsAction) Run(_ context.Context, networkKey string) (*dto.NearbyRoomsResponse, error) {
+func (a *NearbyRoomsAction) Run(_ context.Context, networkKey string, altKeys ...string) (*dto.NearbyRoomsResponse, error) {
 	scope := "wan"
 	if networkKey == "lan" {
 		scope = "lan"
@@ -29,7 +29,7 @@ func (a *NearbyRoomsAction) Run(_ context.Context, networkKey string) (*dto.Near
 	return &dto.NearbyRoomsResponse{
 		NetworkScope: scope,
 		CallerHint:   maskNetworkHint(networkKey),
-		Rooms:        a.store.ListNearby(networkKey),
+		Rooms:        a.store.ListNearby(networkKey, altKeys...),
 	}, nil
 }
 
@@ -55,7 +55,18 @@ func (a *NearbyRoomsAction) Handler() http.HandlerFunc {
 			return
 		}
 		netKey := repository.NetworkKey(ratelimit.ExtractClientIP(r, a.trustProxy))
-		out, err := a.Run(r.Context(), netKey)
+		var altKeys []string
+		if rawAlt := r.URL.Query().Get("alt"); rawAlt != "" {
+			for _, part := range strings.Split(rawAlt, ",") {
+				if len(altKeys) >= 4 {
+					break
+				}
+				if k := repository.NetworkKey(part); k != "" && k != "lan" {
+					altKeys = append(altKeys, k)
+				}
+			}
+		}
+		out, err := a.Run(r.Context(), netKey, altKeys...)
 		response.Respond(w, r, out, err)
 	}
 }

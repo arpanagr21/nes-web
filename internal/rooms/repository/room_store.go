@@ -108,6 +108,7 @@ type Room struct {
 	Crc32         string
 	FourScore     bool
 	NetworkKey    string
+	NetworkKeys   map[string]bool
 	HostName      string
 	GameName      string
 	Discoverable  bool
@@ -177,10 +178,10 @@ func (s *RoomStore) Count() int {
 }
 
 func (s *RoomStore) Create(crc string, customCode string, fourScore bool) (*Room, error) {
-	return s.CreateWithNetwork(crc, customCode, fourScore, "", "", "", false)
+	return s.CreateWithNetwork(crc, customCode, fourScore, "", nil, "", "", false)
 }
 
-func (s *RoomStore) CreateWithNetwork(crc, customCode string, fourScore bool, networkKey, hostName, gameName string, discoverable bool) (*Room, error) {
+func (s *RoomStore) CreateWithNetwork(crc, customCode string, fourScore bool, networkKey string, altKeys []string, hostName, gameName string, discoverable bool) (*Room, error) {
 	token, err := randomTokenHex(16)
 	if err != nil {
 		return nil, err
@@ -190,6 +191,16 @@ func (s *RoomStore) CreateWithNetwork(crc, customCode string, fourScore bool, ne
 		return nil, err
 	}
 	now := time.Now()
+
+	netKeys := make(map[string]bool, 4)
+	if networkKey != "" {
+		netKeys[networkKey] = true
+	}
+	for _, ak := range altKeys {
+		if ak != "" && ak != "lan" {
+			netKeys[ak] = true
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -226,9 +237,10 @@ func (s *RoomStore) CreateWithNetwork(crc, customCode string, fourScore bool, ne
 		Crc32:        crc,
 		FourScore:    fourScore,
 		NetworkKey:   networkKey,
+		NetworkKeys:  netKeys,
 		HostName:     sanitizeLabel(hostName, "Player 1", 24),
 		GameName:     sanitizeLabel(gameName, "NES ROM", 36),
-		Discoverable: discoverable && networkKey != "",
+		Discoverable: discoverable && len(netKeys) > 0,
 		CreatedAt:    now,
 		LastActiveAt: now,
 		joinRequests: make(map[string]*JoinRequest),
@@ -252,10 +264,20 @@ func NetworkKey(ipStr string) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String()
 }
 
-func (s *RoomStore) ListNearby(networkKey string) []dto.NearbyRoomItem {
-	if networkKey == "" {
+func (s *RoomStore) ListNearby(networkKey string, altKeys ...string) []dto.NearbyRoomItem {
+	lookup := make([]string, 0, 1+len(altKeys))
+	if networkKey != "" {
+		lookup = append(lookup, networkKey)
+	}
+	for _, ak := range altKeys {
+		if ak != "" && ak != "lan" {
+			lookup = append(lookup, ak)
+		}
+	}
+	if len(lookup) == 0 {
 		return []dto.NearbyRoomItem{}
 	}
+
 	s.mu.RLock()
 	candidates := make([]*Room, 0, len(s.rooms))
 	for _, r := range s.rooms {
@@ -266,7 +288,16 @@ func (s *RoomStore) ListNearby(networkKey string) []dto.NearbyRoomItem {
 	out := make([]dto.NearbyRoomItem, 0)
 	for _, r := range candidates {
 		r.mu.Lock()
-		if r.Discoverable && r.NetworkKey == networkKey {
+		matched := false
+		if r.Discoverable {
+			for _, k := range lookup {
+				if r.NetworkKeys[k] || r.NetworkKey == k {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
 			count := 0
 			for i := 0; i < MaxPlayersPerRoom; i++ {
 				if r.players[i] != nil {

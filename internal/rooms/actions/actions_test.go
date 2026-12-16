@@ -323,6 +323,29 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	}
 	_ = readServerBinary(t, br1) // drain MobileFriend notice from c1
 
+	// Dual-stack IPv4 <-> IPv6 STUN altIP matching: IPv6 host + IPv4 altIP matches IPv4 scanner
+	dualRoom, err := application.Rooms.Create.Run(context.Background(), dto.CreateRoomRequest{
+		Crc32:      "cafe1234",
+		Code:       "DUAL",
+		NetworkKey: "2406:7400:12:34::",
+		AltIPs:     []string{"49.204.10.22"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cDual, brDual := dialTestWS(t, srv.URL+"/ws?room="+dualRoom.Code+"&t="+dualRoom.Token+"&crc=cafe1234&ht="+dualRoom.HostToken+"&pk=dualhost11111")
+	defer cDual.Close()
+	_ = readServerBinary(t, brDual)
+
+	v4Scan, err := application.Rooms.Nearby.Run(context.Background(), "49.204.10.22")
+	if err != nil || len(v4Scan.Rooms) != 1 || v4Scan.Rooms[0].Code != "DUAL" {
+		t.Fatalf("expected IPv4 scanner to see IPv6 dual-stack host via AltIPs, got %+v", v4Scan)
+	}
+	v6ScanAlt, err := application.Rooms.Nearby.Run(context.Background(), "2001:db8:99::", "49.204.10.22")
+	if err != nil || len(v6ScanAlt.Rooms) != 1 || v6ScanAlt.Rooms[0].Code != "DUAL" {
+		t.Fatalf("expected altKey scanner to see DUAL room, got %+v", v6ScanAlt)
+	}
+
 	// 3. Guest sends join request -> Host receives MsgJoinReq immediately over WS
 	reqResp, err := http.Post(
 		srv.URL+"/api/rooms/request",

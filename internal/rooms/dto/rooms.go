@@ -1,13 +1,14 @@
 package dto
 
 type CreateRoomRequest struct {
-	Crc32        string `json:"crc32"`
-	Code         string `json:"code,omitempty"`
-	FourScore    bool   `json:"fourScore"`
-	Discoverable *bool  `json:"discoverable,omitempty"`
-	HostName     string `json:"hostName,omitempty"`
-	GameName     string `json:"gameName,omitempty"`
-	NetworkKey   string `json:"-"`
+	Crc32        string   `json:"crc32"`
+	Code         string   `json:"code,omitempty"`
+	FourScore    bool     `json:"fourScore"`
+	Discoverable *bool    `json:"discoverable,omitempty"`
+	HostName     string   `json:"hostName,omitempty"`
+	GameName     string   `json:"gameName,omitempty"`
+	AltIPs       []string `json:"altIps,omitempty"`
+	NetworkKey   string   `json:"-"`
 }
 
 type CreateRoomResponse struct {

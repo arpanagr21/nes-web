@@ -35,11 +35,18 @@ func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dt
 	if in.Discoverable != nil {
 		discoverable = *in.Discoverable
 	}
+	var altKeys []string
+	for i := 0; i < len(in.AltIPs) && i < 4; i++ {
+		if k := repository.NetworkKey(in.AltIPs[i]); k != "" && k != "lan" {
+			altKeys = append(altKeys, k)
+		}
+	}
 	room, err := a.store.CreateWithNetwork(
 		crc,
 		customCode,
 		in.FourScore,
 		in.NetworkKey,
+		altKeys,
 		in.HostName,
 		in.GameName,
 		discoverable,
