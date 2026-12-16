@@ -1612,18 +1612,19 @@ class EmulatorApp {
 
   startLoop() {
     if (this.rafId) cancelAnimationFrame(this.rafId);
+    if (this.loopWatchdogId) clearInterval(this.loopWatchdogId);
     this.lastFrameTime = performance.now();
+    this.lastRafAt = this.lastFrameTime;
     this.accumulatorMs = 0;
 
     const STEP_MS = 1000 / 60.0988;
 
-    const tick = (now) => {
-      this.rafId = requestAnimationFrame(tick);
+    const runStep = (now) => {
       if (!this.running || this.paused) return;
 
       this.pollGamepad();
 
-      const dt = Math.min(50, now - this.lastFrameTime);
+      const dt = Math.min(50, Math.max(0, now - this.lastFrameTime));
       this.lastFrameTime = now;
       const speedMult = (this.netplay.isActive() && !this.netplay.tvMode && !this.netplay.controllerOnly)
         ? this.netplay.getPaceMultiplier()
@@ -1673,6 +1674,21 @@ class EmulatorApp {
         }
       }
     };
+
+    const tick = (now) => {
+      this.rafId = requestAnimationFrame(tick);
+      this.lastRafAt = now;
+      runStep(now);
+    };
+
+    // Fallback when browser throttles/pauses rAF on an occluded or unfocused TV/Netplay tab
+    this.loopWatchdogId = setInterval(() => {
+      if (!this.running || this.paused || !this.netplay.isActive() || this.netplay.controllerOnly) return;
+      const now = performance.now();
+      if (now - this.lastRafAt > 40) {
+        runStep(now);
+      }
+    }, 16);
 
     this.rafId = requestAnimationFrame(tick);
   }
