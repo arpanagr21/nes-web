@@ -171,4 +171,13 @@ test('Cartridge Mappers 7 (AxROM), 9 (MMC2), 11 (ColorDreams), 66 (GxROM), 71 (C
   assert.equal(cam.mirrorMode, MirrorMode.ONE_SCREEN_UPPER);
   cam.cpuWrite(0xc000, 2);
   assert.equal(cam.cpuRead(0x8000), 0x12);
+
+  const bn = new Cartridge(buildTestRom({ mapper: 34, prgBanks: 4, chrBanks: 0 }));
+  bn.cpuWrite(0x8000, 1);
+  assert.equal(bn.cpuRead(0x8000), 0x12);
+
+  const dx = new Cartridge(buildTestRom({ mapper: 206, prgBanks: 4, chrBanks: 2 }));
+  dx.cpuWrite(0x8000, 0x46); // DxROM ignores PRG/CHR mode bits
+  dx.cpuWrite(0x8001, 2);
+  assert.equal(dx.cpuRead(0x8000), 0x11);
 });

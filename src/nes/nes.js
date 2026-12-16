@@ -33,7 +33,6 @@ export class NES {
     this.bus.connectCpu(this.cpu);
 
     this.ppu.onNmi = () => this.cpu.triggerNMI();
-    this.apu.onIrq = () => this.cpu.triggerIRQ();
     this.apu.readMemory = (addr) => this.bus.cpuRead(addr);
 
     this.cartridge = null;
@@ -109,15 +108,20 @@ export class NES {
     this.cpu.reset();
   }
 
+  syncExternalIrq() {
+    this.cpu.externalIrq = Boolean(
+      (this.cartridge && this.cartridge.isIrqAsserted()) ||
+      this.apu.isIrqAsserted()
+    );
+  }
+
   stepInstruction() {
     const cpuCycles = this.cpu.step();
     for (let i = 0; i < cpuCycles; i++) {
       this.apu.step();
-      this.ppu.step();
-      this.ppu.step();
-      this.ppu.step();
     }
-    this.cpu.externalIrq = Boolean(this.cartridge && this.cartridge.isIrqAsserted());
+    this.ppu.stepDots(cpuCycles * 3);
+    this.syncExternalIrq();
     return cpuCycles;
   }
 
@@ -217,6 +221,7 @@ export class NES {
     const p = this.ppu;
     w8(p.ctrl); w8(p.mask); w8(p.status); w8(p.oamAddr); w8(p.dataBuffer);
     w8(p.fineX); w8(p.w); w8(p.bgTileLo); w8(p.bgTileHi); w8(p.bgAttr);
+    w8((p.lastA12 ? 0x80 : 0) | (p.a12LowDots & 0x1f));
     w16(p.v); w16(p.t); w16(p.scanline); w16(p.cycle);
     w32(p.frameCount);
 
@@ -268,11 +273,11 @@ export class NES {
     if (cart.mapperId === 1) {
       w8(m.shiftRegister); w8(m.control); w8(m.chrBank0); w8(m.chrBank1);
       w8(m.prgBank); w8(m.prgRamEnabled ? 1 : 0);
-    } else if (cart.mapperId === 2 || cart.mapperId === 7 || cart.mapperId === 71) {
+    } else if (cart.mapperId === 2 || cart.mapperId === 7 || cart.mapperId === 34 || cart.mapperId === 71) {
       w8(m.prgBank);
     } else if (cart.mapperId === 3) {
       w8(m.chrBank);
-    } else if (cart.mapperId === 4) {
+    } else if (cart.mapperId === 4 || cart.mapperId === 206) {
       wBytes(m.regs);
       w8(m.bankSelect); w8(m.prgRamEnabled ? 1 : 0); w8(m.prgRamWriteProtect ? 1 : 0);
       w8(m.irqLatch); w8(m.irqCounter); w8(m.irqReload ? 1 : 0);
@@ -339,6 +344,9 @@ export class NES {
     const p = this.ppu;
     p.ctrl = r8(); p.mask = r8(); p.status = r8(); p.oamAddr = r8(); p.dataBuffer = r8();
     p.fineX = r8(); p.w = r8(); p.bgTileLo = r8(); p.bgTileHi = r8(); p.bgAttr = r8();
+    const a12State = r8();
+    p.lastA12 = (a12State & 0x80) !== 0;
+    p.a12LowDots = a12State & 0x1f;
     p.v = r16(); p.t = r16(); p.scanline = r16(); p.cycle = r16();
     p.frameCount = r32();
 
@@ -409,11 +417,11 @@ export class NES {
     if (savedMapper === 1 && cart.mapperId === 1) {
       m.shiftRegister = r8(); m.control = r8(); m.chrBank0 = r8(); m.chrBank1 = r8();
       m.prgBank = r8(); m.prgRamEnabled = r8() !== 0;
-    } else if ((savedMapper === 2 || savedMapper === 7 || savedMapper === 71) && cart.mapperId === savedMapper) {
+    } else if ((savedMapper === 2 || savedMapper === 7 || savedMapper === 34 || savedMapper === 71) && cart.mapperId === savedMapper) {
       m.prgBank = r8();
     } else if (savedMapper === 3 && cart.mapperId === 3) {
       m.chrBank = r8();
-    } else if (savedMapper === 4 && cart.mapperId === 4) {
+    } else if ((savedMapper === 4 || savedMapper === 206) && cart.mapperId === savedMapper) {
       rBytes(m.regs);
       m.bankSelect = r8(); m.prgRamEnabled = r8() !== 0; m.prgRamWriteProtect = r8() !== 0;
       m.irqLatch = r8(); m.irqCounter = r8(); m.irqReload = r8() !== 0;
@@ -424,6 +432,7 @@ export class NES {
     } else if ((savedMapper === 11 || savedMapper === 66) && cart.mapperId === savedMapper) {
       m.prgBank = r8(); m.chrBank = r8();
     }
+    m.updateBanks?.();
     rBytes(cart.prgRam);
     if (hasChrRam && cart.hasChrRam) {
       rBytes(cart.chr);
@@ -446,7 +455,7 @@ export class NES {
       }
     }
     a.samples.length = 0;
-    this.cpu.externalIrq = Boolean(this.cartridge && this.cartridge.isIrqAsserted());
+    this.syncExternalIrq();
   }
 
   saveState() {
@@ -480,6 +489,6 @@ export class NES {
     this.ppu.deserialize(state.ppu);
     this.apu.deserialize(state.apu);
     this.cartridge.deserialize(state.cartridge);
-    this.cpu.externalIrq = Boolean(this.cartridge && this.cartridge.isIrqAsserted());
+    this.syncExternalIrq();
   }
 }

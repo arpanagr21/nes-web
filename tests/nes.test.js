@@ -149,6 +149,7 @@ test('NES MMC3 (Mapper 4) PPU scanline IRQ fires CPU IRQ and preserves binary ro
   assert.equal(nes.stateHash(), hashBefore);
 
   // Acknowledging MMC3 IRQ ($E000) clears CPU externalIrq immediately without spurious IRQ
+  nes.bus.cpuWrite(0x4017, 0x40); // Inhibit APU frame IRQ so only cartridge IRQ line is tested
   nes.cartridge.mapper.irqAsserted = true;
   nes.stepInstruction();
   assert.equal(nes.cpu.externalIrq, true);

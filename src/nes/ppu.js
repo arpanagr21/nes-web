@@ -25,16 +25,24 @@ export const NES_PALETTE = [
   [160, 214, 228], [160, 162, 160], [0, 0, 0], [0, 0, 0],
 ];
 
+const IS_LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+const NES_PALETTE_32 = new Uint32Array(64);
+for (let i = 0; i < 64; i++) {
+  const [r, g, b] = NES_PALETTE[i];
+  NES_PALETTE_32[i] = IS_LE
+    ? (((255 << 24) | (b << 16) | (g << 8) | r) >>> 0)
+    : (((r << 24) | (g << 16) | (b << 8) | 255) >>> 0);
+}
+
 export class PPU {
   constructor() {
     this.cartridge = null;
     this.onNmi = null;
 
-    // 256x240 RGBA framebuffer
+    // 256x240 RGBA framebuffer + 32-bit fast view
     this.frameBuffer = new Uint8ClampedArray(256 * 240 * 4);
-    for (let i = 3; i < this.frameBuffer.length; i += 4) {
-      this.frameBuffer[i] = 255;
-    }
+    this.frameBuffer32 = new Uint32Array(this.frameBuffer.buffer);
+    this.frameBuffer32.fill(IS_LE ? 0xff000000 : 0x000000ff);
 
     // Memory
     this.vram = new Uint8Array(4096); // 2KB standard, 4KB for four-screen
@@ -60,6 +68,8 @@ export class PPU {
     this.frameCount = 0;
     this.frameComplete = false;
     this.renderEnabled = true;
+    this.lastA12 = false;
+    this.a12LowDots = 0;
 
     // Per-scanline tile cache
     this.bgTileLo = 0;
@@ -83,12 +93,7 @@ export class PPU {
       this.vram.fill(0);
       this.paletteRam.fill(0);
       this.oam.fill(0);
-      for (let i = 0; i < this.frameBuffer.length; i += 4) {
-        this.frameBuffer[i] = 0;
-        this.frameBuffer[i + 1] = 0;
-        this.frameBuffer[i + 2] = 0;
-        this.frameBuffer[i + 3] = 255;
-      }
+      this.frameBuffer32.fill(IS_LE ? 0xff000000 : 0x000000ff);
     }
     this.ctrl = 0;
     this.mask = 0;
@@ -104,6 +109,21 @@ export class PPU {
     this.frameCount = 0;
     this.frameComplete = false;
     this.renderEnabled = true;
+    this.lastA12 = false;
+    this.a12LowDots = 0;
+  }
+
+  notifyManualA12(addr) {
+    const a12 = (addr & 0x1000) !== 0;
+    if (!a12) {
+      if (this.a12LowDots < 16) this.a12LowDots++;
+    } else {
+      if (!this.lastA12 && this.a12LowDots >= 9 && this.cartridge) {
+        this.cartridge.onScanline();
+      }
+      this.a12LowDots = 0;
+    }
+    this.lastA12 = a12;
   }
 
   isRenderingEnabled() {
@@ -182,6 +202,9 @@ export class PPU {
           this.dataBuffer = this.ppuRead(vAddr - 0x1000);
         }
         this.v = (this.v + ((this.ctrl & 0x04) ? 32 : 1)) & 0x7fff;
+        if (!this.isRenderingEnabled() || this.scanline >= 240) {
+          this.notifyManualA12(this.v);
+        }
         return data;
       }
       default:
@@ -231,11 +254,17 @@ export class PPU {
           this.t = (this.t & 0xff00) | val;
           this.v = this.t;
           this.w = 0;
+          if (!this.isRenderingEnabled() || this.scanline >= 240) {
+            this.notifyManualA12(this.v);
+          }
         }
         break;
       case 0x07: // PPUDATA
         this.ppuWrite(this.v, val);
         this.v = (this.v + ((this.ctrl & 0x04) ? 32 : 1)) & 0x7fff;
+        if (!this.isRenderingEnabled() || this.scanline >= 240) {
+          this.notifyManualA12(this.v);
+        }
         break;
     }
   }
@@ -407,24 +436,23 @@ export class PPU {
       colorIdx &= 0x30; // Greyscale
     }
 
+    const pIdx = (y << 8) | x;
+    const emphasis = (this.mask >> 5) & 0x07;
+    if (emphasis === 0) {
+      this.frameBuffer32[pIdx] = NES_PALETTE_32[colorIdx];
+      return;
+    }
+
     const rgb = NES_PALETTE[colorIdx];
     let r = rgb[0];
     let g = rgb[1];
     let b = rgb[2];
-
-    // Subtle color emphasis bits (PPUMASK bits 5,6,7)
-    const emphasis = (this.mask >> 5) & 0x07;
-    if (emphasis !== 0) {
-      if (emphasis & 0x01) { g = (g * 0.85) | 0; b = (b * 0.85) | 0; } // Red emphasis
-      if (emphasis & 0x02) { r = (r * 0.85) | 0; b = (b * 0.85) | 0; } // Green emphasis
-      if (emphasis & 0x04) { r = (r * 0.85) | 0; g = (g * 0.85) | 0; } // Blue emphasis
-    }
-
-    const idx = (y * 256 + x) * 4;
-    this.frameBuffer[idx] = r;
-    this.frameBuffer[idx + 1] = g;
-    this.frameBuffer[idx + 2] = b;
-    this.frameBuffer[idx + 3] = 255;
+    if (emphasis & 0x01) { g = (g * 0.85) | 0; b = (b * 0.85) | 0; }
+    if (emphasis & 0x02) { r = (r * 0.85) | 0; b = (b * 0.85) | 0; }
+    if (emphasis & 0x04) { r = (r * 0.85) | 0; g = (g * 0.85) | 0; }
+    this.frameBuffer32[pIdx] = IS_LE
+      ? (((255 << 24) | (b << 16) | (g << 8) | r) >>> 0)
+      : (((r << 24) | (g << 16) | (b << 8) | 255) >>> 0);
   }
 
   /**
@@ -433,11 +461,99 @@ export class PPU {
   clockScanlineMmc3(cy) {
     if (!this.cartridge || !this.isRenderingEnabled()) return;
     const bgHigh = (this.ctrl & 0x10) !== 0;
-    const sprHigh = (this.ctrl & 0x08) !== 0 || (this.ctrl & 0x20) !== 0;
+    const spr8x16 = (this.ctrl & 0x20) !== 0;
+    const sprHigh = spr8x16 || (this.ctrl & 0x08) !== 0;
+    const sprLow = spr8x16 || (this.ctrl & 0x08) === 0;
     if (cy === 260 && !bgHigh && sprHigh) {
       this.cartridge.onScanline();
-    } else if (cy === 324 && bgHigh && (this.ctrl & 0x08) === 0 && (this.ctrl & 0x20) === 0) {
+      this.lastA12 = true;
+      this.a12LowDots = 0;
+    } else if (cy === 324 && bgHigh && sprLow) {
       this.cartridge.onScanline();
+      this.lastA12 = true;
+      this.a12LowDots = 0;
+    }
+  }
+
+  /**
+   * Fast dot-accurate PPU advancement, skipping idle VBlank/HBlank spans in O(1).
+   */
+  stepDots(dots) {
+    while (dots > 0) {
+      const sl = this.scanline;
+      const cy = this.cycle;
+
+      if (sl >= 242 && sl <= 260) {
+        const rem = (261 - sl) * 341 - cy;
+        if (dots < rem) {
+          const total = cy + dots;
+          this.scanline = sl + ((total / 341) | 0);
+          this.cycle = total % 341;
+          if ((!this.isRenderingEnabled() || (this.v & 0x1000) === 0) && this.a12LowDots < 16) {
+            this.a12LowDots = Math.min(16, this.a12LowDots + dots);
+          }
+          return;
+        }
+        if ((!this.isRenderingEnabled() || (this.v & 0x1000) === 0) && this.a12LowDots < 16) {
+          this.a12LowDots = Math.min(16, this.a12LowDots + rem);
+        }
+        dots -= rem;
+        this.scanline = 261;
+        this.cycle = 0;
+        continue;
+      }
+
+      if (sl === 240) {
+        const rem = 341 - cy;
+        if (dots < rem) {
+          this.cycle = cy + dots;
+          return;
+        }
+        dots -= rem;
+        this.scanline = 241;
+        this.cycle = 0;
+        continue;
+      }
+
+      if (sl < 240) {
+        if (cy >= 1 && cy < 256 && dots > 1) {
+          if (cy === 1) {
+            if (this.isRenderingEnabled()) {
+              this.fetchBackgroundTile();
+              this.evaluateSprites(sl);
+            } else {
+              this.spriteCount = 0;
+            }
+          }
+          const chunk = Math.min(dots, 256 - cy);
+          const endX = cy - 1 + chunk;
+          for (let x = cy - 1; x < endX; x++) {
+            this.renderPixel(x, sl);
+          }
+          this.cycle += chunk;
+          dots -= chunk;
+          continue;
+        }
+        if (cy >= 261 && cy < 324 && dots > 1) {
+          const skip = Math.min(dots, 324 - cy);
+          this.cycle += skip;
+          dots -= skip;
+          continue;
+        }
+        if (cy >= 325 && dots > 1) {
+          const skip = Math.min(dots, 341 - cy);
+          this.cycle += skip;
+          dots -= skip;
+          if (this.cycle >= 341) {
+            this.cycle = 0;
+            this.scanline++;
+          }
+          continue;
+        }
+      }
+
+      this.step();
+      dots--;
     }
   }
 
@@ -544,6 +660,8 @@ export class PPU {
       scanline: this.scanline,
       cycle: this.cycle,
       frameCount: this.frameCount,
+      lastA12: this.lastA12,
+      a12LowDots: this.a12LowDots,
     };
   }
 
@@ -563,5 +681,7 @@ export class PPU {
     this.scanline = data.scanline;
     this.cycle = data.cycle;
     this.frameCount = data.frameCount;
+    this.lastA12 = Boolean(data.lastA12);
+    this.a12LowDots = data.a12LowDots ?? 0;
   }
 }

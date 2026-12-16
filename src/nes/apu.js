@@ -322,6 +322,10 @@ export class APU {
     }
   }
 
+  isIrqAsserted() {
+    return this.frameIrq || this.dmc.irqFlag;
+  }
+
   reset() {
     this.pulse1 = new PulseChannel(true);
     this.pulse2 = new PulseChannel(false);

@@ -349,6 +349,8 @@ export class CPU {
     this.nmiPending = false;
     this.irqPending = false;
     this.externalIrq = false;
+    this.resolvedAddr = 0;
+    this.pageCrossed = false;
   }
 
   read(addr) {
@@ -417,6 +419,8 @@ export class CPU {
     this.nmiPending = false;
     this.irqPending = false;
     this.externalIrq = false;
+    this.resolvedAddr = 0;
+    this.pageCrossed = false;
   }
 
   triggerNMI() {
@@ -453,48 +457,48 @@ export class CPU {
     switch (mode) {
       case AM.IMP:
       case AM.ACC:
-        return { addr: 0, pageCrossed: false };
+        break;
       case AM.IMM:
         addr = this.pc;
         this.pc = (this.pc + 1) & 0xffff;
-        return { addr, pageCrossed: false };
+        break;
       case AM.ZP0:
         addr = this.read(this.pc);
         this.pc = (this.pc + 1) & 0xffff;
-        return { addr, pageCrossed: false };
+        break;
       case AM.ZPX:
         addr = (this.read(this.pc) + this.x) & 0xff;
         this.pc = (this.pc + 1) & 0xffff;
-        return { addr, pageCrossed: false };
+        break;
       case AM.ZPY:
         addr = (this.read(this.pc) + this.y) & 0xff;
         this.pc = (this.pc + 1) & 0xffff;
-        return { addr, pageCrossed: false };
+        break;
       case AM.REL: {
         const offset = this.read(this.pc);
         this.pc = (this.pc + 1) & 0xffff;
         const signed = offset < 0x80 ? offset : offset - 256;
         addr = (this.pc + signed) & 0xffff;
         pageCrossed = (addr & 0xff00) !== (this.pc & 0xff00);
-        return { addr, pageCrossed };
+        break;
       }
       case AM.ABS:
         addr = this.read16(this.pc);
         this.pc = (this.pc + 2) & 0xffff;
-        return { addr, pageCrossed: false };
+        break;
       case AM.ABX: {
         const base = this.read16(this.pc);
         this.pc = (this.pc + 2) & 0xffff;
         addr = (base + this.x) & 0xffff;
         pageCrossed = (addr & 0xff00) !== (base & 0xff00);
-        return { addr, pageCrossed };
+        break;
       }
       case AM.ABY: {
         const base = this.read16(this.pc);
         this.pc = (this.pc + 2) & 0xffff;
         addr = (base + this.y) & 0xffff;
         pageCrossed = (addr & 0xff00) !== (base & 0xff00);
-        return { addr, pageCrossed };
+        break;
       }
       case AM.IND: {
         const ptr = this.read16(this.pc);
@@ -503,14 +507,16 @@ export class CPU {
         const lo = this.read(ptr);
         const hiAddr = (ptr & 0xff00) | ((ptr + 1) & 0x00ff);
         const hi = this.read(hiAddr);
-        return { addr: lo | (hi << 8), pageCrossed: false };
+        addr = lo | (hi << 8);
+        break;
       }
       case AM.IZX: {
         const zp = (this.read(this.pc) + this.x) & 0xff;
         this.pc = (this.pc + 1) & 0xffff;
         const lo = this.read(zp);
         const hi = this.read((zp + 1) & 0xff);
-        return { addr: lo | (hi << 8), pageCrossed: false };
+        addr = lo | (hi << 8);
+        break;
       }
       case AM.IZY: {
         const zp = this.read(this.pc);
@@ -520,11 +526,11 @@ export class CPU {
         const base = lo | (hi << 8);
         addr = (base + this.y) & 0xffff;
         pageCrossed = (addr & 0xff00) !== (base & 0xff00);
-        return { addr, pageCrossed };
+        break;
       }
-      default:
-        return { addr: 0, pageCrossed: false };
     }
+    this.resolvedAddr = addr;
+    this.pageCrossed = pageCrossed;
   }
 
   adc(val) {
@@ -566,15 +572,10 @@ export class CPU {
       return 2;
     }
 
-    const { addr, pageCrossed } = this.resolveAddress(info.mode);
+    this.resolveAddress(info.mode);
+    const addr = this.resolvedAddr;
+    const pageCrossed = this.pageCrossed;
     let extraCycles = info.pageCross && pageCrossed ? 1 : 0;
-
-    const branchIf = (cond) => {
-      if (cond) {
-        extraCycles += 1 + (pageCrossed ? 1 : 0);
-        this.pc = addr;
-      }
-    };
 
     switch (info.name) {
       case 'ADC':
@@ -594,28 +595,28 @@ export class CPU {
         }
         break;
       case 'BCC':
-        branchIf(!this.getFlag(FLAG_C));
+        if (!this.getFlag(FLAG_C)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BCS':
-        branchIf(this.getFlag(FLAG_C));
+        if (this.getFlag(FLAG_C)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BEQ':
-        branchIf(this.getFlag(FLAG_Z));
+        if (this.getFlag(FLAG_Z)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BMI':
-        branchIf(this.getFlag(FLAG_N));
+        if (this.getFlag(FLAG_N)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BNE':
-        branchIf(!this.getFlag(FLAG_Z));
+        if (!this.getFlag(FLAG_Z)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BPL':
-        branchIf(!this.getFlag(FLAG_N));
+        if (!this.getFlag(FLAG_N)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BVC':
-        branchIf(!this.getFlag(FLAG_V));
+        if (!this.getFlag(FLAG_V)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BVS':
-        branchIf(this.getFlag(FLAG_V));
+        if (this.getFlag(FLAG_V)) { extraCycles += 1 + (pageCrossed ? 1 : 0); this.pc = addr; }
         break;
       case 'BIT': {
         const val = this.read(addr);

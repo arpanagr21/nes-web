@@ -97,6 +97,37 @@ class MapperMMC1 {
     this.prgRamEnabled = true;
     this.prgBankCount = Math.max(1, Math.floor(cart.prgRom.length / 0x4000));
     this.chrBankCount = Math.max(1, Math.floor(cart.chr.length / 0x1000));
+    this.prgOffsets = new Int32Array(2);
+    this.chrOffsets = new Int32Array(2);
+    this.updateBanks();
+  }
+
+  updateBanks() {
+    const prgMode = (this.control >> 2) & 0x03;
+    const bank = this.prgBank & 0x0f;
+    const prgLen = this.cart.prgRom.length;
+    if (prgMode === 0 || prgMode === 1) {
+      const bank32 = ((bank & 0x0e) % this.prgBankCount) * 0x4000;
+      this.prgOffsets[0] = bank32 % prgLen;
+      this.prgOffsets[1] = (bank32 + 0x4000) % prgLen;
+    } else if (prgMode === 2) {
+      this.prgOffsets[0] = 0;
+      this.prgOffsets[1] = ((bank % this.prgBankCount) * 0x4000) % prgLen;
+    } else {
+      this.prgOffsets[0] = ((bank % this.prgBankCount) * 0x4000) % prgLen;
+      this.prgOffsets[1] = ((this.prgBankCount - 1) * 0x4000) % prgLen;
+    }
+
+    const chrMode = (this.control >> 4) & 1;
+    const chrLen = this.cart.chr.length;
+    if (chrMode === 0) {
+      const b0 = ((this.chrBank0 & 0x1e) % this.chrBankCount) * 0x1000;
+      this.chrOffsets[0] = b0 % chrLen;
+      this.chrOffsets[1] = (b0 + 0x1000) % chrLen;
+    } else {
+      this.chrOffsets[0] = ((this.chrBank0 % this.chrBankCount) * 0x1000) % chrLen;
+      this.chrOffsets[1] = ((this.chrBank1 % this.chrBankCount) * 0x1000) % chrLen;
+    }
   }
 
   reset() {
@@ -107,6 +138,7 @@ class MapperMMC1 {
     this.prgBank = 0;
     this.prgRamEnabled = true;
     this.applyMirroring();
+    this.updateBanks();
   }
 
   applyMirroring() {
@@ -131,28 +163,8 @@ class MapperMMC1 {
       return this.prgRamEnabled ? this.cart.prgRam[addr - 0x6000] : 0;
     }
     if (addr >= 0x8000) {
-      const prgMode = (this.control >> 2) & 0x03;
-      const bank = this.prgBank & 0x0f;
-      if (prgMode === 0 || prgMode === 1) {
-        // 32KB mode, ignore low bit
-        const bank32 = ((bank & 0x0e) % this.prgBankCount) * 0x4000;
-        return this.cart.prgRom[(bank32 + (addr - 0x8000)) % this.cart.prgRom.length];
-      } else if (prgMode === 2) {
-        // Fix first bank at $8000, switch $C000
-        if (addr < 0xc000) {
-          return this.cart.prgRom[(addr - 0x8000) % this.cart.prgRom.length];
-        }
-        const offset = (bank % this.prgBankCount) * 0x4000 + (addr - 0xc000);
-        return this.cart.prgRom[offset % this.cart.prgRom.length];
-      } else {
-        // Fix last bank at $C000, switch $8000
-        if (addr < 0xc000) {
-          const offset = (bank % this.prgBankCount) * 0x4000 + (addr - 0x8000);
-          return this.cart.prgRom[offset % this.cart.prgRom.length];
-        }
-        const lastBankOffset = (this.prgBankCount - 1) * 0x4000 + (addr - 0xc000);
-        return this.cart.prgRom[lastBankOffset % this.cart.prgRom.length];
-      }
+      const slot = (addr >> 14) & 1;
+      return this.cart.prgRom[this.prgOffsets[slot] + (addr & 0x3fff)];
     }
     return 0;
   }
@@ -171,6 +183,7 @@ class MapperMMC1 {
       this.shiftRegister = 0x10;
       this.control |= 0x0c;
       this.applyMirroring();
+      this.updateBanks();
       return;
     }
 
@@ -191,39 +204,18 @@ class MapperMMC1 {
         this.prgRamEnabled = (regValue & 0x10) === 0;
       }
       this.shiftRegister = 0x10;
+      this.updateBanks();
     }
   }
 
   ppuRead(addr) {
     if (addr >= 0x2000) return 0;
-    const chrMode = (this.control >> 4) & 1;
-    if (chrMode === 0) {
-      // 8KB mode
-      const bank = (this.chrBank0 & 0x1e) % this.chrBankCount;
-      return this.cart.chr[(bank * 0x1000 + addr) % this.cart.chr.length];
-    }
-    // 4KB mode
-    if (addr < 0x1000) {
-      const bank = this.chrBank0 % this.chrBankCount;
-      return this.cart.chr[(bank * 0x1000 + addr) % this.cart.chr.length];
-    }
-    const bank = this.chrBank1 % this.chrBankCount;
-    return this.cart.chr[(bank * 0x1000 + (addr - 0x1000)) % this.cart.chr.length];
+    return this.cart.chr[this.chrOffsets[addr >> 12] + (addr & 0x0fff)];
   }
 
   ppuWrite(addr, value) {
     if (addr >= 0x2000 || !this.cart.hasChrRam) return;
-    const chrMode = (this.control >> 4) & 1;
-    if (chrMode === 0) {
-      const bank = (this.chrBank0 & 0x1e) % this.chrBankCount;
-      this.cart.chr[(bank * 0x1000 + addr) % this.cart.chr.length] = value;
-    } else if (addr < 0x1000) {
-      const bank = this.chrBank0 % this.chrBankCount;
-      this.cart.chr[(bank * 0x1000 + addr) % this.cart.chr.length] = value;
-    } else {
-      const bank = this.chrBank1 % this.chrBankCount;
-      this.cart.chr[(bank * 0x1000 + (addr - 0x1000)) % this.cart.chr.length] = value;
-    }
+    this.cart.chr[this.chrOffsets[addr >> 12] + (addr & 0x0fff)] = value;
   }
 
   serialize() {
@@ -245,6 +237,7 @@ class MapperMMC1 {
     this.prgBank = data.prgBank;
     this.prgRamEnabled = data.prgRamEnabled;
     this.applyMirroring();
+    this.updateBanks();
   }
 }
 
@@ -374,13 +367,16 @@ const MAPPER_NAMES = {
   9: 'MMC2',
   10: 'MMC4',
   11: 'Color Dreams',
+  34: 'BNROM',
   66: 'GxROM',
   71: 'Camerica',
+  206: 'DxROM',
 };
 
 class MapperMMC3 {
-  constructor(cart) {
+  constructor(cart, isDxRom = false) {
     this.cart = cart;
+    this.isDxRom = isDxRom;
     this.regs = new Uint8Array(8);
     this.bankSelect = 0;
     this.prgRamEnabled = true;
@@ -392,6 +388,20 @@ class MapperMMC3 {
     this.irqAsserted = false;
     this.prgBankCount8 = Math.max(1, Math.floor(cart.prgRom.length / 0x2000));
     this.chrBankCount1 = Math.max(1, Math.floor(cart.chr.length / 0x0400));
+    this.prgOffsets = new Int32Array(4);
+    this.chrOffsets = new Int32Array(8);
+    this.updateBanks();
+  }
+
+  updateBanks() {
+    const prgLen = this.cart.prgRom.length;
+    for (let slot = 0; slot < 4; slot++) {
+      this.prgOffsets[slot] = (this.resolvePrgBank(slot) * 0x2000) % prgLen;
+    }
+    const chrLen = this.cart.chr.length;
+    for (let slot = 0; slot < 8; slot++) {
+      this.chrOffsets[slot] = (this.resolveChrBank(slot) * 0x0400) % chrLen;
+    }
   }
 
   reset() {
@@ -404,6 +414,7 @@ class MapperMMC3 {
     this.irqReload = false;
     this.irqEnabled = false;
     this.irqAsserted = false;
+    this.updateBanks();
   }
 
   onScanline() {
@@ -453,9 +464,7 @@ class MapperMMC3 {
       return this.prgRamEnabled ? this.cart.prgRam[addr - 0x6000] : 0;
     }
     if (addr >= 0x8000) {
-      const slot = (addr - 0x8000) >> 13;
-      const bank = this.resolvePrgBank(slot);
-      return this.cart.prgRom[(bank * 0x2000 + (addr & 0x1fff)) % this.cart.prgRom.length];
+      return this.cart.prgRom[this.prgOffsets[(addr - 0x8000) >> 13] + (addr & 0x1fff)];
     }
     return 0;
   }
@@ -469,14 +478,17 @@ class MapperMMC3 {
       return;
     }
     if (addr < 0x8000) return;
+    if (this.isDxRom && addr >= 0xa000) return;
     const isOdd = (addr & 1) !== 0;
     if (addr <= 0x9fff) {
       if (!isOdd) {
-        this.bankSelect = value;
+        this.bankSelect = this.isDxRom ? (value & 0x07) : value;
       } else {
         const reg = this.bankSelect & 0x07;
-        this.regs[reg] = value & (reg >= 6 ? 0x3f : 0xff);
+        const mask = this.isDxRom ? (reg >= 6 ? 0x0f : 0x3f) : (reg >= 6 ? 0x3f : 0xff);
+        this.regs[reg] = value & mask;
       }
+      this.updateBanks();
     } else if (addr <= 0xbfff) {
       if (!isOdd) {
         if (this.cart.baseMirrorMode !== MirrorMode.FOUR_SCREEN) {
@@ -505,14 +517,12 @@ class MapperMMC3 {
 
   ppuRead(addr) {
     if (addr >= 0x2000) return 0;
-    const bank = this.resolveChrBank(addr >> 10);
-    return this.cart.chr[(bank * 0x0400 + (addr & 0x03ff)) % this.cart.chr.length];
+    return this.cart.chr[this.chrOffsets[addr >> 10] + (addr & 0x03ff)];
   }
 
   ppuWrite(addr, value) {
     if (addr >= 0x2000 || !this.cart.hasChrRam) return;
-    const bank = this.resolveChrBank(addr >> 10);
-    this.cart.chr[(bank * 0x0400 + (addr & 0x03ff)) % this.cart.chr.length] = value;
+    this.cart.chr[this.chrOffsets[addr >> 10] + (addr & 0x03ff)] = value;
   }
 
   serialize() {
@@ -539,19 +549,23 @@ class MapperMMC3 {
     this.irqReload = data.irqReload;
     this.irqEnabled = data.irqEnabled;
     this.irqAsserted = data.irqAsserted;
+    this.updateBanks();
   }
 }
 
 class MapperAxROM {
-  constructor(cart) {
+  constructor(cart, singleScreen = true) {
     this.cart = cart;
+    this.singleScreen = singleScreen;
     this.prgBank = 0;
     this.prgBankCount32 = Math.max(1, Math.floor(cart.prgRom.length / 0x8000));
   }
 
   reset() {
     this.prgBank = 0;
-    this.cart.mirrorMode = MirrorMode.ONE_SCREEN_LOWER;
+    if (this.singleScreen) {
+      this.cart.mirrorMode = MirrorMode.ONE_SCREEN_LOWER;
+    }
   }
 
   cpuRead(addr) {
@@ -570,8 +584,12 @@ class MapperAxROM {
       return;
     }
     if (addr >= 0x8000) {
-      this.prgBank = value & 0x07;
-      this.cart.mirrorMode = (value & 0x10) ? MirrorMode.ONE_SCREEN_UPPER : MirrorMode.ONE_SCREEN_LOWER;
+      if (this.singleScreen) {
+        this.prgBank = value & 0x07;
+        this.cart.mirrorMode = (value & 0x10) ? MirrorMode.ONE_SCREEN_UPPER : MirrorMode.ONE_SCREEN_LOWER;
+      } else {
+        this.prgBank = value & 0x0f;
+      }
     }
   }
 
@@ -864,10 +882,10 @@ export class Cartridge {
         this.mapper = new MapperCNROM(this);
         break;
       case 4:
-        this.mapper = new MapperMMC3(this);
+        this.mapper = new MapperMMC3(this, false);
         break;
       case 7:
-        this.mapper = new MapperAxROM(this);
+        this.mapper = new MapperAxROM(this, true);
         break;
       case 9:
         this.mapper = new MapperMMC2or4(this, false);
@@ -878,14 +896,20 @@ export class Cartridge {
       case 11:
         this.mapper = new MapperColorOrGx(this, false);
         break;
+      case 34:
+        this.mapper = new MapperAxROM(this, false);
+        break;
       case 66:
         this.mapper = new MapperColorOrGx(this, true);
         break;
       case 71:
         this.mapper = new MapperCamerica(this);
         break;
+      case 206:
+        this.mapper = new MapperMMC3(this, true);
+        break;
       default:
-        throw new Error(`Unsupported mapper #${mapperId} (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 9 MMC2, 10 MMC4, 11 ColorDreams, 66 GxROM, 71 Camerica)`);
+        throw new Error(`Unsupported mapper #${mapperId} (supported: 0 NROM, 1 MMC1, 2 UxROM, 3 CNROM, 4 MMC3, 7 AxROM, 9 MMC2, 10 MMC4, 11 ColorDreams, 34 BNROM, 66 GxROM, 71 Camerica, 206 DxROM)`);
     }
   }
 
