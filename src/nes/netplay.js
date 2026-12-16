@@ -439,7 +439,11 @@ export class NetplayClient {
           this.sendSignal(this.authoritySlot, { resetPeer: true });
         }
         this.scheduleRomFetchIfNeeded();
-        if (
+        if (this.needsRoomRom()) {
+          // Strict 2-phase join: acquire & boot matching ROM from peers before requesting/loading game state
+          this.needsSyncOnJoin = false;
+          this.onStatus('fetching_rom');
+        } else if (
           this.needsSyncOnJoin &&
           this.mySlot !== this.authoritySlot &&
           (this.playerMask & (1 << this.authoritySlot)) !== 0 &&
@@ -527,7 +531,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.STATE_SYNC: {
-        if (pkt.length < 6 || !this.nes.cartridge) return;
+        if (pkt.length < 6 || !this.nes.cartridge || this.needsRoomRom()) return;
         if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
         // Accept sync if we're not the authority (or if server sent escrow checkpoint on solo reconnect)
         if (this.mySlot === this.authoritySlot && this.frame > 0 && (this.playerMask & ~(1 << this.mySlot)) !== 0) {
@@ -554,7 +558,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.HASH: {
-        if (this.mySlot === this.authoritySlot || pkt.length !== 9 || !this.nes.cartridge) return;
+        if (this.mySlot === this.authoritySlot || pkt.length !== 9 || !this.nes.cartridge || this.needsRoomRom()) return;
         if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
         const hostFrame = dv.getUint32(1, true);
         const hostHash = dv.getUint32(5, true);
@@ -606,15 +610,18 @@ export class NetplayClient {
         break;
       }
       case NET_MSG.ROM_REQ: {
-        if (this.mySlot !== this.authoritySlot) return;
+        if (!this.localRomBytes) return;
+        if (this.roomCrc && this.localRomCrc && this.localRomCrc !== this.roomCrc) return;
         const reqSlot = fromPeerSlot !== null ? fromPeerSlot : (pkt.length >= 2 ? pkt[1] : -1);
         if (reqSlot < 0 || reqSlot >= 4 || reqSlot === this.mySlot) return;
+        if (fromPeerSlot === null && this.mySlot !== this.authoritySlot) return;
         this.sendRomToPeer(reqSlot, fromPeerSlot !== null);
         break;
       }
       case NET_MSG.ROM_META: {
         const sender = fromPeerSlot !== null ? fromPeerSlot : this.authoritySlot;
-        if (sender !== this.authoritySlot || pkt.length < 14 || !this.textDecoder) return;
+        if (!this.needsRoomRom() || pkt.length < 14 || !this.textDecoder) return;
+        if (this.rxRom && Date.now() - this.rxRom.lastChunkAt < 2000) return;
         const totalBytes = dv.getUint32(2, true);
         const crc32 = this.textDecoder.decode(pkt.subarray(6, 14)).toLowerCase();
         const name = this.textDecoder.decode(pkt.subarray(14)) || 'Shared ROM';
@@ -622,10 +629,12 @@ export class NetplayClient {
         if (this.roomCrc && crc32 !== this.roomCrc) return;
         this.clearRomTimers();
         this.rxRom = {
+          sender,
           totalBytes,
           received: 0,
           crc32,
           name,
+          lastChunkAt: Date.now(),
           buf: new Uint8Array(totalBytes),
         };
         this.onRomProgress(0, totalBytes);
@@ -633,7 +642,7 @@ export class NetplayClient {
       }
       case NET_MSG.ROM_CHUNK: {
         const sender = fromPeerSlot !== null ? fromPeerSlot : this.authoritySlot;
-        if (sender !== this.authoritySlot || !this.rxRom || pkt.length < 7) return;
+        if (!this.rxRom || sender !== this.rxRom.sender || pkt.length < 7) return;
         const offset = dv.getUint32(2, true);
         const chunk = pkt.subarray(6);
         if (offset + chunk.length > this.rxRom.totalBytes) {
@@ -642,6 +651,7 @@ export class NetplayClient {
         }
         this.rxRom.buf.set(chunk, offset);
         this.rxRom.received += chunk.length;
+        this.rxRom.lastChunkAt = Date.now();
         this.onRomProgress(this.rxRom.received, this.rxRom.totalBytes);
         if (this.rxRom.received >= this.rxRom.totalBytes) {
           const finished = this.rxRom;
@@ -802,7 +812,7 @@ export class NetplayClient {
   }
 
   stepFrame(localMask) {
-    if (!this.nes.cartridge || !this.roomJoined) return;
+    if (!this.nes.cartridge || !this.roomJoined || this.needsRoomRom()) return;
     if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
 
     // 1. Record & send local input at (frame + inputDelay)
@@ -1085,6 +1095,11 @@ export class NetplayClient {
     dc.onclose = () => {
       if (this.peers.get(peerSlot) === state && state.syncDc === dc) {
         state.syncDc = null;
+        if (this.needsRoomRom() && this.rxRom && this.rxRom.sender === peerSlot) {
+          this.rxRom = null;
+          this.romRequestedForRoom = false;
+          this.sendBytes(new Uint8Array([NET_MSG.ROM_REQ, this.mySlot]));
+        }
       }
     };
   }
@@ -1111,37 +1126,48 @@ export class NetplayClient {
       return;
     }
     this.maybeRequestP2PRom();
-    if (!this.romWsFallbackTimer && !this.rxRom) {
-      // If P2P syncDc doesn't deliver ROM_META within 1.2s, automatically fall back to WS relay
+    if (!this.romWsFallbackTimer) {
+      // Give WebRTC syncDc 250ms to answer before requesting ROM over WS relay so guests never wait >0.25s
       this.romWsFallbackTimer = setTimeout(() => {
         this.romWsFallbackTimer = null;
-        if (!this.needsRoomRom() || this.rxRom) return;
-        this.sendBytes(new Uint8Array([NET_MSG.ROM_REQ, this.mySlot]));
+        if (!this.needsRoomRom()) return;
+        const stalled = this.rxRom && Date.now() - this.rxRom.lastChunkAt > 2000;
+        if (stalled) this.rxRom = null;
+        if (!this.rxRom) {
+          this.sendBytes(new Uint8Array([NET_MSG.ROM_REQ, this.mySlot]));
+        }
         if (!this.romWsRetryTimer) {
           this.romWsRetryTimer = setInterval(() => {
-            if (!this.needsRoomRom() || this.rxRom) {
+            if (!this.needsRoomRom()) {
               this.clearRomTimers();
               return;
             }
+            if (this.rxRom && Date.now() - this.rxRom.lastChunkAt <= 2000) return;
+            this.rxRom = null;
             this.sendBytes(new Uint8Array([NET_MSG.ROM_REQ, this.mySlot]));
-          }, 2500);
+          }, 2000);
           this.romWsRetryTimer.unref?.();
         }
-      }, 1200);
+      }, 250);
       this.romWsFallbackTimer.unref?.();
     }
   }
 
   maybeRequestP2PRom() {
-    if (!this.needsRoomRom()) return;
+    if (!this.needsRoomRom() || this.rxRom) return;
     if (this.romRequestedForRoom) return;
-    const authDc = this.peers.get(this.authoritySlot)?.syncDc;
-    if (authDc?.readyState !== 'open') return;
-    this.romRequestedForRoom = true;
-    try {
-      authDc.send(new Uint8Array([NET_MSG.ROM_REQ, this.mySlot]));
-    } catch {
-      this.romRequestedForRoom = false;
+    let sent = false;
+    for (const [slot, peer] of this.peers) {
+      if (slot === this.mySlot || (this.playerMask & (1 << slot)) === 0) continue;
+      if (peer?.syncDc?.readyState === 'open') {
+        try {
+          peer.syncDc.send(new Uint8Array([NET_MSG.ROM_REQ, this.mySlot]));
+          sent = true;
+        } catch {}
+      }
+    }
+    if (sent) {
+      this.romRequestedForRoom = true;
     }
   }
 

@@ -489,7 +489,7 @@ func (s *RoomStore) ValidateJoin(code, token, _ string) (*Room, error) {
 	return room, nil
 }
 
-func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey, hostToken string) {
+func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey, hostToken string, hasMatchingRom bool) {
 	playerKey := sanitizePlayerKey(rawPlayerKey)
 	isHost := hostToken != "" && subtle.ConstantTimeCompare([]byte(hostToken), []byte(room.HostToken)) == 1
 	client := &Client{
@@ -552,11 +552,13 @@ func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey, hostTok
 	room.updateAuthorityLocked()
 	room.broadcastRoomInfoLocked()
 
-	if room.AuthoritySlot != assigned && room.players[room.AuthoritySlot] != nil {
-		authClient = room.players[room.AuthoritySlot]
-	} else if len(room.checkpoint) > 0 {
-		escrowCheckpoint = make([]byte, len(room.checkpoint))
-		copy(escrowCheckpoint, room.checkpoint)
+	if hasMatchingRom {
+		if room.AuthoritySlot != assigned && room.players[room.AuthoritySlot] != nil {
+			authClient = room.players[room.AuthoritySlot]
+		} else if len(room.checkpoint) > 0 {
+			escrowCheckpoint = make([]byte, len(room.checkpoint))
+			copy(escrowCheckpoint, room.checkpoint)
+		}
 	}
 	room.mu.Unlock()
 

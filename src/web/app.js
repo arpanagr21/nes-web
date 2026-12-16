@@ -1116,13 +1116,13 @@ class EmulatorApp {
   }
 
   handleNetStatus(status) {
-    const active = status === 'connected' || status === 'synced' || status === 'reconnecting';
+    const active = status === 'connected' || status === 'fetching_rom' || status === 'synced' || status === 'reconnecting';
     this.nes.setCheatsSuppressed(active);
     $('cheat-netplay-warn')?.classList.toggle('hidden', !active);
     $('net-host-row')?.classList.toggle('hidden', active);
     $('btn-host-room').parentElement?.classList.toggle('hidden', active);
     $('net-share-row').classList.toggle('hidden', !active);
-    $('net-state').textContent = status.toUpperCase();
+    $('net-state').textContent = status === 'fetching_rom' ? 'REQUESTING ROM...' : status.toUpperCase();
 
     if (!active) {
       $('net-slot').textContent = '-';
@@ -1161,6 +1161,8 @@ class EmulatorApp {
     if (waitingRom) {
       this.storage.getRom(roomCrc).then(async (stored) => {
         if (stored?.bytes && this.currentCrc !== roomCrc) {
+          this.netplay.clearRomTimers();
+          this.netplay.rxRom = null;
           await this.startRom(stored.bytes, stored.name, { saveToVault: false });
           this.netplay.requestResync(true);
         }

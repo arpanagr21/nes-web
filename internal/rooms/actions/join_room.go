@@ -68,6 +68,7 @@ func (a *JoinRoomAction) Handler() http.HandlerFunc {
 		if err != nil {
 			return
 		}
-		a.store.ServeClient(room, conn, in.PlayerKey, in.HostToken)
+		hasRom := strings.EqualFold(strings.TrimSpace(in.Crc32), room.Crc32)
+		a.store.ServeClient(room, conn, in.PlayerKey, in.HostToken, hasRom)
 	}
 }

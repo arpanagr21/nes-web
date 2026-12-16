@@ -426,3 +426,53 @@ test('NES binary snapshots preserve openBus, controller latches, and APU filter 
   assert.equal(nesHost.apu.prevIn, nesGuest.apu.prevIn, 'APU DC-filter state must stay identical across headless rollback');
   assert.equal(nesHost.bus.openBus, nesGuest.bus.openBus, 'Bus openBus must stay identical after rollback');
 });
+
+test('Guest requests ROM from peers first and only syncs game state after booting matching ROM', () => {
+  const rom = createBuiltInMazeRom();
+  const nesHost = new NES();
+  const cartHost = nesHost.loadROM(rom);
+  const host = new NetplayClient(nesHost);
+  host.setLocalRom(rom, 'Host Game', cartHost.crc32);
+
+  const statuses = [];
+  const guestSent = [];
+  const nesGuest = new NES();
+  const guest = new NetplayClient(nesGuest, {
+    onStatus: (s) => statuses.push(s),
+    onRomReceived: ({ bytes, name, crc32 }) => {
+      nesGuest.loadROM(bytes);
+      guest.setLocalRom(bytes, name, crc32);
+      guest.requestResync(true);
+    },
+  });
+
+  host.sendBytes = (pkt) => guest.handlePacket(new Uint8Array(pkt), null);
+  guest.sendBytes = (pkt) => {
+    const copy = new Uint8Array(pkt);
+    guestSent.push(copy[0]);
+    host.handlePacket(copy, null);
+  };
+  guest.sendSignal = () => {};
+
+  const crcBytes = new TextEncoder().encode(cartHost.crc32);
+  host.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 0, 0x03, 0, 0, ...crcBytes]));
+  host.stepFrame(1 << Button.RIGHT);
+  host.stepFrame(1 << Button.RIGHT);
+
+  guest.needsSyncOnJoin = true;
+  guest.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 1, 0x03, 0, 0, ...crcBytes]));
+
+  // Guest has NOT booted ROM yet: no RESYNC_REQ sent yet, and premature STATE_SYNC is ignored
+  assert.ok(statuses.includes('fetching_rom'));
+  assert.equal(guestSent.includes(NET_MSG.RESYNC_REQ), false);
+  host.sendStatePacket(NET_MSG.STATE_SYNC);
+  assert.equal(guest.frame, 0);
+
+  // Guest requests ROM from peers -> receives ROM -> boots -> requests & loads state
+  guest.sendBytes(new Uint8Array([NET_MSG.ROM_REQ, guest.mySlot]));
+  assert.equal(nesGuest.cartridge?.crc32, cartHost.crc32);
+  assert.ok(guestSent.includes(NET_MSG.RESYNC_REQ));
+  assert.ok(statuses.includes('synced'));
+  assert.equal(guest.frame, host.frame);
+  assert.equal(nesGuest.stateHash(), nesHost.stateHash());
+});

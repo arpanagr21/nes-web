@@ -401,17 +401,11 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 		t.Fatalf("expected approved with token, got %+v", stat)
 	}
 
-	// 5. Guest with pending ROM requests ROM via MsgRomReq and receives MsgRomMeta + MsgRomChunk
+	// 5. Guest with pending ROM requests ROM via MsgRomReq first, then receives MsgRomMeta before state sync
 	cGuest, brGuest := dialTestWS(t, srv.URL+"/ws?room="+created.Code+"&t="+created.Token+"&crc=pending&pk=romguest11111")
 	defer cGuest.Close()
 	_ = readServerBinary(t, brGuest) // ROOM_INFO
 	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
-	for tries := 0; tries < 5; tries++ {
-		p := readServerBinary(t, br1)
-		if p[0] == repository.MsgResyncReq {
-			break
-		}
-	}
 
 	writeClientMaskedBinary(t, cGuest, []byte{repository.MsgRomReq, 0})
 	var gotReq []byte
