@@ -375,6 +375,7 @@ class EmulatorApp {
     $('btn-leave-room').addEventListener('click', () => this.leaveRoom());
     $('btn-copy-invite').addEventListener('click', () => this.copyInviteLink());
     $('btn-copy-pad-link')?.addEventListener('click', () => this.copyPadInviteLink());
+    $('btn-pad-full')?.addEventListener('click', () => this.togglePhonePadFullscreen());
     $('btn-exit-phone-pad')?.addEventListener('click', () => this.exitPhonePadMode());
 
     // Video & low-latency display options
@@ -594,21 +595,31 @@ class EmulatorApp {
     };
     const dirBits = (1 << Button.UP) | (1 << Button.DOWN) | (1 << Button.LEFT) | (1 << Button.RIGHT);
 
+    const pulseHaptic = () => {
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        try { navigator.vibrate(6); } catch {}
+      }
+    };
+
     const applyDpadCoords = (clientX, clientY) => {
       const rect = dpadEl.getBoundingClientRect();
       const nx = (clientX - rect.left) / rect.width;
       const ny = (clientY - rect.top) / rect.height;
-      const up = ny < 0.36;
-      const down = ny > 0.64;
-      const left = nx < 0.36;
-      const right = nx > 0.64;
+      const up = ny < 0.37;
+      const down = ny > 0.63;
+      const left = nx < 0.37;
+      const right = nx > 0.63;
 
-      this.virtualMask &= ~dirBits;
-      if (up) this.virtualMask |= (1 << Button.UP);
-      if (down) this.virtualMask |= (1 << Button.DOWN);
-      if (left) this.virtualMask |= (1 << Button.LEFT);
-      if (right) this.virtualMask |= (1 << Button.RIGHT);
+      const prevDir = this.virtualMask & dirBits;
+      let nextDir = 0;
+      if (up) nextDir |= (1 << Button.UP);
+      if (down) nextDir |= (1 << Button.DOWN);
+      if (left) nextDir |= (1 << Button.LEFT);
+      if (right) nextDir |= (1 << Button.RIGHT);
+      if (nextDir === prevDir) return;
+      if ((nextDir & ~prevDir) !== 0) pulseHaptic();
 
+      this.virtualMask = (this.virtualMask & ~dirBits) | nextDir;
       dpadButtons.UP.classList.toggle('active', up);
       dpadButtons.DOWN.classList.toggle('active', down);
       dpadButtons.LEFT.classList.toggle('active', left);
@@ -617,6 +628,7 @@ class EmulatorApp {
     };
 
     const clearDpad = () => {
+      if ((this.virtualMask & dirBits) === 0) return;
       this.virtualMask &= ~dirBits;
       Object.values(dpadButtons).forEach((el) => el.classList.remove('active'));
       this.syncInputs();
@@ -627,10 +639,10 @@ class EmulatorApp {
       const rect = dpadEl.getBoundingClientRect();
       const touch = Array.from(e.touches).find(
         (t) =>
-          t.clientX >= rect.left - 24 &&
-          t.clientX <= rect.right + 24 &&
-          t.clientY >= rect.top - 24 &&
-          t.clientY <= rect.bottom + 24
+          t.clientX >= rect.left - 34 &&
+          t.clientX <= rect.right + 34 &&
+          t.clientY >= rect.top - 34 &&
+          t.clientY <= rect.bottom + 34
       );
       if (!touch) {
         clearDpad();
@@ -660,16 +672,70 @@ class EmulatorApp {
       }
     });
 
-    // Strictly prevent browser elastic pull/scroll anywhere on the virtual gamepad faceplate
+    // Strictly prevent browser elastic pull/scroll/contextmenu anywhere on the virtual gamepad faceplate
     const vpadEl = $('virtual-pad');
     vpadEl.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
     vpadEl.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+    vpadEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // A, B, Select, Start buttons (multi-touch + mouse)
-    document.querySelectorAll('#virtual-pad .pill-btn, #virtual-pad .round-btn').forEach((el) => {
+    // Multi-touch B / A thumb-roll & bridge zone (hold B and roll thumb onto A seamlessly)
+    const abZone = document.querySelector('#virtual-pad .ab-btns');
+    const bBtnEl = abZone.querySelector('[data-btn="B"]');
+    const aBtnEl = abZone.querySelector('[data-btn="A"]');
+    const abBits = (1 << Button.A) | (1 << Button.B);
+
+    const handleAbTouch = (e) => {
+      e.preventDefault();
+      const bRect = bBtnEl.getBoundingClientRect();
+      const aRect = aBtnEl.getBoundingClientRect();
+      const outer = 18;
+      // Extend inner edges so the bridge between B and A engages both seamlessly on thumb-roll
+      const midRight = Math.max(bRect.right + 12, (bRect.right + aRect.left) / 2 + 8);
+      const midLeft = Math.min(aRect.left - 12, (bRect.right + aRect.left) / 2 - 8);
+      let hitB = false;
+      let hitA = false;
+      for (const t of e.touches) {
+        if (
+          t.clientX >= bRect.left - outer && t.clientX <= midRight &&
+          t.clientY >= bRect.top - outer && t.clientY <= bRect.bottom + outer
+        ) {
+          hitB = true;
+        }
+        if (
+          t.clientX >= midLeft && t.clientX <= aRect.right + outer &&
+          t.clientY >= aRect.top - outer && t.clientY <= aRect.bottom + outer
+        ) {
+          hitA = true;
+        }
+      }
+      const prevAb = this.virtualMask & abBits;
+      const nextAb = (hitA ? (1 << Button.A) : 0) | (hitB ? (1 << Button.B) : 0);
+      if (nextAb === prevAb) return;
+      if ((nextAb & ~prevAb) !== 0) pulseHaptic();
+      this.virtualMask = (this.virtualMask & ~abBits) | nextAb;
+      bBtnEl.classList.toggle('active', hitB);
+      aBtnEl.classList.toggle('active', hitA);
+      this.syncInputs();
+    };
+
+    abZone.addEventListener('touchstart', handleAbTouch, { passive: false });
+    abZone.addEventListener('touchmove', handleAbTouch, { passive: false });
+    abZone.addEventListener('touchend', handleAbTouch, { passive: false });
+    abZone.addEventListener('touchcancel', (e) => {
+      e.preventDefault();
+      if ((this.virtualMask & abBits) === 0) return;
+      this.virtualMask &= ~abBits;
+      bBtnEl.classList.remove('active');
+      aBtnEl.classList.remove('active');
+      this.syncInputs();
+    }, { passive: false });
+
+    // Select & Start (multi-touch + mouse), plus mouse fallback for B & A on desktop
+    document.querySelectorAll('#virtual-pad .pill-btn').forEach((el) => {
       const btn = Button[el.dataset.btn];
       const press = (e) => {
         e.preventDefault();
+        if ((this.virtualMask & (1 << btn)) === 0) pulseHaptic();
         el.classList.add('active');
         this.virtualMask = this.setMaskBit(this.virtualMask, btn, true);
         this.syncInputs();
@@ -683,6 +749,24 @@ class EmulatorApp {
       el.addEventListener('touchstart', press, { passive: false });
       el.addEventListener('touchend', release, { passive: false });
       el.addEventListener('touchcancel', release, { passive: false });
+      el.addEventListener('mousedown', press);
+      el.addEventListener('mouseup', release);
+      el.addEventListener('mouseleave', release);
+    });
+    [bBtnEl, aBtnEl].forEach((el) => {
+      const btn = Button[el.dataset.btn];
+      const press = (e) => {
+        e.preventDefault();
+        el.classList.add('active');
+        this.virtualMask = this.setMaskBit(this.virtualMask, btn, true);
+        this.syncInputs();
+      };
+      const release = (e) => {
+        e.preventDefault();
+        el.classList.remove('active');
+        this.virtualMask = this.setMaskBit(this.virtualMask, btn, false);
+        this.syncInputs();
+      };
       el.addEventListener('mousedown', press);
       el.addEventListener('mouseup', release);
       el.addEventListener('mouseleave', release);
@@ -1016,7 +1100,19 @@ class EmulatorApp {
     el.textContent = `${modeTag}${pingPart}${maskTag}`;
   }
 
+  async togglePhonePadFullscreen() {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+        await screen.orientation?.lock?.('landscape').catch(() => {});
+      } else {
+        await document.exitFullscreen?.();
+      }
+    } catch {}
+  }
+
   exitPhonePadMode() {
+    this.virtualMask = 0;
     this.leaveRoom();
     this.showToast('Disconnected remote pad');
   }

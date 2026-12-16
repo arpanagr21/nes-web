@@ -1854,43 +1854,111 @@ body.phone-pad-mode .inspector {
 }
 
 body.phone-pad-mode .virtual-pad {
-  display: flex !important;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) !important;
+  align-items: center !important;
+  justify-items: center !important;
+  gap: clamp(6px, 1.8vw, 24px) !important;
   position: fixed !important;
   inset: 0 !important;
   width: 100% !important;
   height: 100dvh !important;
-  padding: max(42px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)) !important;
-  background: #cfd2d8 !important;
+  padding: max(42px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)) !important;
+  background: linear-gradient(180deg, #d7dae0 0%, #c4c8d1 100%) !important;
   border: none !important;
   pointer-events: auto !important;
-  justify-content: space-between !important;
-  align-items: center !important;
   box-shadow:
     inset 6px 6px 0 #f4f6fa,
     inset -6px -6px 0 #8a8f9b !important;
 }
 
+body.phone-pad-mode .virtual-pad .dpad,
+body.phone-pad-mode .virtual-pad .mid-panel,
+body.phone-pad-mode .virtual-pad .ab-btns {
+  pointer-events: auto !important;
+  opacity: 1 !important;
+  align-self: center !important;
+}
+
 body.phone-pad-mode .dpad {
-  grid-template-columns: repeat(3, minmax(50px, 15vw));
-  grid-template-rows: repeat(3, minmax(50px, 15vw));
-  max-width: 225px;
-  max-height: 225px;
+  --dpad-cell: clamp(50px, min(9.2vw, 20.5dvh), 78px);
+  grid-template-columns: repeat(3, var(--dpad-cell));
+  grid-template-rows: repeat(3, var(--dpad-cell));
+  max-width: none;
+  max-height: none;
+  padding: 6px;
+  background: #aeb4c0;
+  border: 3px solid #000;
+  box-shadow: inset 2px 2px 0 #868c98, 4px 4px 0 rgba(0, 0, 0, 0.35);
+}
+
+body.phone-pad-mode .pad-btn {
+  font-size: clamp(1rem, 3.2dvh, 1.4rem);
+  transition: none !important;
+}
+
+body.phone-pad-mode .mid-panel {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: clamp(6px, 2dvh, 14px);
+  padding: clamp(8px, 2dvh, 12px) clamp(10px, 2vw, 16px) !important;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.35);
+}
+
+body.phone-pad-mode .mid-stripe {
+  display: block !important;
+  height: clamp(6px, 1.8dvh, 10px);
+}
+
+body.phone-pad-mode .mid-btns {
+  flex-direction: row !important;
+  gap: clamp(8px, 2vw, 14px);
+  padding: clamp(6px, 1.6dvh, 10px);
+}
+
+body.phone-pad-mode .pill-btn {
+  padding: clamp(8px, 2.2dvh, 13px) clamp(10px, 1.8vw, 18px);
+  font-size: clamp(0.62rem, 1.8dvh, 0.8rem);
+  min-width: 62px;
+  transition: none !important;
+}
+
+body.phone-pad-mode .ab-btns {
+  gap: clamp(10px, 2vw, 22px);
+  padding: 4px;
+}
+
+body.phone-pad-mode .ab-slot {
+  padding: clamp(5px, 1.4dvh, 9px);
+  gap: clamp(3px, 1dvh, 7px);
+  font-size: clamp(0.75rem, 2.2dvh, 0.95rem);
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.35);
 }
 
 body.phone-pad-mode .round-btn {
-  width: min(88px, 19vw);
-  height: min(88px, 19vw);
-  font-size: 1.2rem;
+  width: clamp(54px, min(10.5vw, 24dvh), 92px);
+  height: clamp(54px, min(10.5vw, 24dvh), 92px);
+  font-size: clamp(1.1rem, 3.6dvh, 1.65rem);
+  border-radius: 50%;
+  transition: none !important;
+}
+
+body.phone-pad-mode .pad-btn.active,
+body.phone-pad-mode .pill-btn.active,
+body.phone-pad-mode .round-btn.active {
+  transform: translate(2px, 3px) scale(0.95);
+  filter: brightness(1.28);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.45), 0 0 0 2px #fff;
 }
 
 @media (max-width: 680px) and (orientation: portrait) {
   body.phone-pad-mode .virtual-pad {
     display: grid !important;
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: auto 1fr;
-    align-items: center;
-    justify-items: center;
-    align-content: center;
+    grid-template-columns: 1fr 1fr !important;
+    grid-template-rows: auto 1fr !important;
+    align-items: center !important;
+    justify-items: center !important;
+    align-content: center !important;
     gap: 18px 10px !important;
     padding: 58px 12px 20px 12px !important;
   }
@@ -1898,20 +1966,19 @@ body.phone-pad-mode .round-btn {
   body.phone-pad-mode .virtual-pad .mid-panel {
     grid-column: 1 / -1;
     grid-row: 1;
-    flex-direction: row;
-    align-items: center;
-    padding: 6px 10px;
+    flex-direction: row !important;
+    align-items: center !important;
+    padding: 6px 10px !important;
   }
 
   body.phone-pad-mode .virtual-pad .mid-stripe {
-    display: none;
+    display: none !important;
   }
 
   body.phone-pad-mode .virtual-pad .dpad {
     grid-column: 1;
     grid-row: 2;
-    grid-template-columns: repeat(3, 46px);
-    grid-template-rows: repeat(3, 46px);
+    --dpad-cell: 46px;
   }
 
   body.phone-pad-mode .virtual-pad .ab-btns {
