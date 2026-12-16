@@ -1,6 +1,6 @@
-# Example Caddy reverse proxy config for nes-web single binary.
+# Caddy reverse proxy config for nes-web single binary (e.g. /etc/caddy/Caddyfile).
 # Caddy handles automatic HTTPS (TLS -> wss:// WebSockets) and compression.
-nes.yourdomain.com {
+retro-nes.arpanagrawal.dev {
 	encode zstd gzip
 	request_body {
 		max_size 64KB

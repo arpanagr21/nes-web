@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "build:bin": "bash scripts/build-bin.sh",
+    "deploy": "GOOS=linux GOARCH=amd64 npm run build:bin && xz -6 -T0 -c bin/nes-web | ssh ${DEPLOY_HOST:-machine} 'mkdir -p ~/deploy && xz -dc > ~/deploy/nes-web && chmod +x ~/deploy/nes-web' && ssh ${DEPLOY_HOST:-machine} \"cd ~/deploy && sudo ./nes-web --install --name ${DEPLOY_NAME:-nes-web}\""
   },
   "engines": {
     "node": ">=20.0.0"
