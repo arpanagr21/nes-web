@@ -5,7 +5,7 @@ import { APU } from './apu.js';
 import { Controller } from './controller.js';
 import { Bus } from './bus.js';
 
-export const BINARY_STATE_MAX_BYTES = 24576;
+export const BINARY_STATE_MAX_BYTES = 40960;
 
 export class NES {
   constructor() {
@@ -121,6 +121,9 @@ export class NES {
       this.apu.step();
     }
     this.ppu.stepDots(cpuCycles * 3);
+    if (this.cartridge && this.cartridge.hasCpuIrq) {
+      this.cartridge.onCpuCycles(cpuCycles);
+    }
     this.syncExternalIrq();
     return cpuCycles;
   }
@@ -269,28 +272,10 @@ export class NES {
     const cart = this.cartridge;
     w8(cart.mirrorMode);
     w8(cart.mapperId);
-    const m = cart.mapper;
-    if (cart.mapperId === 1) {
-      w8(m.shiftRegister); w8(m.control); w8(m.chrBank0); w8(m.chrBank1);
-      w8(m.prgBank); w8(m.prgRamEnabled ? 1 : 0);
-    } else if (cart.mapperId === 2 || cart.mapperId === 7 || cart.mapperId === 34 || cart.mapperId === 71) {
-      w8(m.prgBank);
-    } else if (cart.mapperId === 3) {
-      w8(m.chrBank);
-    } else if (cart.mapperId === 4 || cart.mapperId === 206) {
-      wBytes(m.regs);
-      w8(m.bankSelect); w8(m.prgRamEnabled ? 1 : 0); w8(m.prgRamWriteProtect ? 1 : 0);
-      w8(m.irqLatch); w8(m.irqCounter); w8(m.irqReload ? 1 : 0);
-      w8(m.irqEnabled ? 1 : 0); w8(m.irqAsserted ? 1 : 0);
-    } else if (cart.mapperId === 9 || cart.mapperId === 10) {
-      w8(m.prgBank); w8(m.chrFd0); w8(m.chrFe0); w8(m.chrFd1); w8(m.chrFe1);
-      w8(m.latch0); w8(m.latch1);
-    } else if (cart.mapperId === 11 || cart.mapperId === 66) {
-      w8(m.prgBank); w8(m.chrBank);
-    }
+    cart.writeBinaryMapperState(w8, w16, wBytes);
     wBytes(cart.prgRam); // 8192
     if (cart.hasChrRam) {
-      wBytes(cart.chr); // 8192
+      wBytes(cart.chr); // 8192 or 16384
     }
 
     // Bus open-bus & internal controller shift/strobe latches (preserve live ctrl.state input masks)
@@ -413,26 +398,7 @@ export class NES {
     const cart = this.cartridge;
     cart.mirrorMode = r8();
     const savedMapper = r8();
-    const m = cart.mapper;
-    if (savedMapper === 1 && cart.mapperId === 1) {
-      m.shiftRegister = r8(); m.control = r8(); m.chrBank0 = r8(); m.chrBank1 = r8();
-      m.prgBank = r8(); m.prgRamEnabled = r8() !== 0;
-    } else if ((savedMapper === 2 || savedMapper === 7 || savedMapper === 34 || savedMapper === 71) && cart.mapperId === savedMapper) {
-      m.prgBank = r8();
-    } else if (savedMapper === 3 && cart.mapperId === 3) {
-      m.chrBank = r8();
-    } else if ((savedMapper === 4 || savedMapper === 206) && cart.mapperId === savedMapper) {
-      rBytes(m.regs);
-      m.bankSelect = r8(); m.prgRamEnabled = r8() !== 0; m.prgRamWriteProtect = r8() !== 0;
-      m.irqLatch = r8(); m.irqCounter = r8(); m.irqReload = r8() !== 0;
-      m.irqEnabled = r8() !== 0; m.irqAsserted = r8() !== 0;
-    } else if ((savedMapper === 9 || savedMapper === 10) && cart.mapperId === savedMapper) {
-      m.prgBank = r8(); m.chrFd0 = r8(); m.chrFe0 = r8(); m.chrFd1 = r8(); m.chrFe1 = r8();
-      m.latch0 = r8(); m.latch1 = r8();
-    } else if ((savedMapper === 11 || savedMapper === 66) && cart.mapperId === savedMapper) {
-      m.prgBank = r8(); m.chrBank = r8();
-    }
-    m.updateBanks?.();
+    cart.readBinaryMapperState(savedMapper, r8, r16, rBytes);
     rBytes(cart.prgRam);
     if (hasChrRam && cart.hasChrRam) {
       rBytes(cart.chr);

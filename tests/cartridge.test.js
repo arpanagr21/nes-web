@@ -181,3 +181,74 @@ test('Cartridge Mappers 7 (AxROM), 9 (MMC2), 11 (ColorDreams), 66 (GxROM), 71 (C
   dx.cpuWrite(0x8001, 2);
   assert.equal(dx.cpuRead(0x8000), 0x11);
 });
+
+test('Cartridge Mappers 5 (MMC5), 19 (N163), 24 (VRC6), 69 (FME-7), 118/119, 13, 79, 94, 180', () => {
+  // MMC5 (Mapper 5): multiplier, ExRAM, fill-mode nametable, scanline IRQ
+  const mmc5Rom = buildTestRom({ mapper: 5, prgBanks: 4, chrBanks: 2 });
+  const mmc5 = new Cartridge(mmc5Rom);
+  mmc5.cpuWrite(0x5205, 17);
+  mmc5.cpuWrite(0x5206, 20);
+  assert.equal((mmc5.cpuRead(0x5206) << 8) | mmc5.cpuRead(0x5205), 340);
+  mmc5.cpuWrite(0x5105, 0xff); // All nametables in fill mode
+  mmc5.cpuWrite(0x5106, 0x4a);
+  assert.equal(mmc5.readNametable(0x2005, new Uint8Array(2048)), 0x4a);
+  mmc5.cpuWrite(0x5203, 12);
+  mmc5.cpuWrite(0x5204, 0x80);
+  mmc5.onVisibleScanline(12, true);
+  assert.equal(mmc5.isIrqAsserted(), true);
+  assert.equal(mmc5.cpuRead(0x5204) & 0x80, 0x80);
+  assert.equal(mmc5.isIrqAsserted(), false);
+
+  // VRC6 (Mapper 24): PRG/CHR banking & CPU cycle IRQ
+  const vrc6Rom = buildTestRom({ mapper: 24, prgBanks: 4, chrBanks: 2 });
+  const vrc6 = new Cartridge(vrc6Rom);
+  vrc6.cpuWrite(0x8000, 1);
+  assert.equal(vrc6.cpuRead(0x8000), 0x11);
+  vrc6.cpuWrite(0xf000, 0xfe);
+  vrc6.cpuWrite(0xf001, 0x06); // enable + cycle mode
+  vrc6.onCpuCycles(2);
+  assert.equal(vrc6.isIrqAsserted(), true);
+
+  // FME-7 (Mapper 69): command banking & IRQ counter
+  const fme = new Cartridge(buildTestRom({ mapper: 69, prgBanks: 4, chrBanks: 2 }));
+  fme.cpuWrite(0x8000, 9);
+  fme.cpuWrite(0xa000, 4);
+  assert.equal(fme.cpuRead(0x8000), 0x12);
+  fme.cpuWrite(0x8000, 14); fme.cpuWrite(0xa000, 2);
+  fme.cpuWrite(0x8000, 15); fme.cpuWrite(0xa000, 0);
+  fme.cpuWrite(0x8000, 13); fme.cpuWrite(0xa000, 0x81);
+  fme.onCpuCycles(5);
+  assert.equal(fme.isIrqAsserted(), true);
+
+  // Namco 163 (Mapper 19): CIRAM/CHR nametable & IRQ
+  const n163 = new Cartridge(buildTestRom({ mapper: 19, prgBanks: 4, chrBanks: 2 }));
+  n163.cpuWrite(0xc000, 0xe1); // NT0 -> CIRAM page 1
+  const vram = new Uint8Array(2048);
+  vram[0x405] = 0x6c;
+  assert.equal(n163.readNametable(0x2005, vram), 0x6c);
+
+  // TxSROM (118) & TQROM (119) & CPROM (13) & UN1ROM (94) & UNROM-180 (180)
+  const txs = new Cartridge(buildTestRom({ mapper: 118, prgBanks: 4, chrBanks: 2 }));
+  txs.cpuWrite(0x8000, 0); txs.cpuWrite(0x8001, 0x80);
+  vram[0x410] = 0x33;
+  assert.equal(txs.readNametable(0x2010, vram), 0x33);
+
+  const tqr = new Cartridge(buildTestRom({ mapper: 119, prgBanks: 4, chrBanks: 2 }));
+  tqr.cpuWrite(0x8000, 2); tqr.cpuWrite(0x8001, 0x41); // CHR-RAM page 1 at $1000
+  tqr.ppuWrite(0x1005, 0x9e);
+  assert.equal(tqr.ppuRead(0x1005), 0x9e);
+
+  const cp = new Cartridge(buildTestRom({ mapper: 13, prgBanks: 2, chrBanks: 0 }));
+  cp.cpuWrite(0x8000, 2);
+  cp.ppuWrite(0x1010, 0x7a);
+  assert.equal(cp.ppuRead(0x1010), 0x7a);
+
+  const un1 = new Cartridge(buildTestRom({ mapper: 94, prgBanks: 4, chrBanks: 0 }));
+  un1.cpuWrite(0x8000, 2 << 2);
+  assert.equal(un1.cpuRead(0x8000), 0x12);
+
+  const u180 = new Cartridge(buildTestRom({ mapper: 180, prgBanks: 4, chrBanks: 0 }));
+  u180.cpuWrite(0x8000, 1);
+  assert.equal(u180.cpuRead(0x8000), 0x10);
+  assert.equal(u180.cpuRead(0xc000), 0x11);
+});

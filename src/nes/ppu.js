@@ -70,6 +70,7 @@ export class PPU {
     this.renderEnabled = true;
     this.lastA12 = false;
     this.a12LowDots = 0;
+    this.isSpriteFetch = false;
 
     // Per-scanline tile cache
     this.bgTileLo = 0;
@@ -111,6 +112,7 @@ export class PPU {
     this.renderEnabled = true;
     this.lastA12 = false;
     this.a12LowDots = 0;
+    this.isSpriteFetch = false;
   }
 
   notifyManualA12(addr) {
@@ -163,9 +165,12 @@ export class PPU {
   ppuRead(addr) {
     const a = addr & 0x3fff;
     if (a < 0x2000) {
-      return this.cartridge ? this.cartridge.ppuRead(a) : 0;
+      return this.cartridge ? this.cartridge.ppuRead(a, this.isSpriteFetch) : 0;
     }
     if (a < 0x3f00) {
+      if (this.cartridge && this.cartridge.hasCustomNametable) {
+        return this.cartridge.readNametable(a, this.vram);
+      }
       return this.vram[this.mapNametableAddr(a)];
     }
     return this.paletteRam[this.mapPaletteAddr(a)];
@@ -177,7 +182,11 @@ export class PPU {
     if (a < 0x2000) {
       if (this.cartridge) this.cartridge.ppuWrite(a, v);
     } else if (a < 0x3f00) {
-      this.vram[this.mapNametableAddr(a)] = v;
+      if (this.cartridge && this.cartridge.hasCustomNametable) {
+        this.cartridge.writeNametable(a, v, this.vram);
+      } else {
+        this.vram[this.mapNametableAddr(a)] = v;
+      }
     } else {
       this.paletteRam[this.mapPaletteAddr(a)] = v;
     }
@@ -323,6 +332,7 @@ export class PPU {
     this.spriteCount = 0;
     const spriteHeight = (this.ctrl & 0x20) ? 16 : 8;
     const sprTableBase = (this.ctrl & 0x08) ? 0x1000 : 0x0000;
+    this.isSpriteFetch = true;
 
     for (let i = 0; i < 64; i++) {
       const oamIdx = i * 4;
@@ -362,6 +372,7 @@ export class PPU {
         }
       }
     }
+    this.isSpriteFetch = false;
   }
 
   renderPixel(x, y) {
@@ -518,6 +529,9 @@ export class PPU {
       if (sl < 240) {
         if (cy >= 1 && cy < 256 && dots > 1) {
           if (cy === 1) {
+            if (this.cartridge && this.cartridge.onVisibleScanline) {
+              this.cartridge.onVisibleScanline(sl, this.isRenderingEnabled());
+            }
             if (this.isRenderingEnabled()) {
               this.fetchBackgroundTile();
               this.evaluateSprites(sl);
@@ -563,6 +577,9 @@ export class PPU {
 
     if (sl >= 0 && sl < 240) {
       if (cy === 1) {
+        if (this.cartridge && this.cartridge.onVisibleScanline) {
+          this.cartridge.onVisibleScanline(sl, this.isRenderingEnabled());
+        }
         if (this.isRenderingEnabled()) {
           this.fetchBackgroundTile();
           this.evaluateSprites(sl);
@@ -583,6 +600,9 @@ export class PPU {
       }
     } else if (sl === 241 && cy === 1) {
       this.status |= 0x80; // VBlank start
+      if (this.cartridge && this.cartridge.onVblankStart) {
+        this.cartridge.onVblankStart();
+      }
       if ((this.ctrl & 0x80) !== 0 && this.onNmi) {
         this.onNmi();
       }
