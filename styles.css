@@ -1382,6 +1382,11 @@ body {
   border-color: #000;
 }
 
+.p-badge.active-input {
+  box-shadow: 0 0 0 2px #fff, 0 0 10px var(--cyan);
+  border-color: #fff;
+}
+
 .net-delay-row {
   display: flex;
   justify-content: space-between;
@@ -1772,9 +1777,10 @@ body {
   z-index: 45;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 4px 10px;
-  background: rgba(15, 17, 32, 0.9);
+  gap: 8px;
+  max-width: calc(100vw - 12px);
+  padding: 4px 8px;
+  background: rgba(15, 17, 32, 0.92);
   border: 2px solid var(--gold);
   box-shadow: 3px 3px 0 #000;
   touch-action: none;
@@ -1875,4 +1881,48 @@ body.phone-pad-mode .round-btn {
   width: min(88px, 19vw);
   height: min(88px, 19vw);
   font-size: 1.2rem;
+}
+
+@media (max-width: 680px) and (orientation: portrait) {
+  body.phone-pad-mode .virtual-pad {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto 1fr;
+    align-items: center;
+    justify-items: center;
+    align-content: center;
+    gap: 18px 10px !important;
+    padding: 58px 12px 20px 12px !important;
+  }
+
+  body.phone-pad-mode .virtual-pad .mid-panel {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    flex-direction: row;
+    align-items: center;
+    padding: 6px 10px;
+  }
+
+  body.phone-pad-mode .virtual-pad .mid-stripe {
+    display: none;
+  }
+
+  body.phone-pad-mode .virtual-pad .dpad {
+    grid-column: 1;
+    grid-row: 2;
+    grid-template-columns: repeat(3, 46px);
+    grid-template-rows: repeat(3, 46px);
+  }
+
+  body.phone-pad-mode .virtual-pad .ab-btns {
+    grid-column: 2;
+    grid-row: 2;
+    gap: 8px;
+  }
+
+  body.phone-pad-mode .round-btn {
+    width: 52px;
+    height: 52px;
+    font-size: 0.95rem;
+  }
 }

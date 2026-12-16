@@ -150,6 +150,7 @@ class EmulatorApp {
       },
       onPadInput: () => {
         if (this.netplay.tvMode) this.applyCombinedTvMasks();
+        this.renderNetPlayers(this.netplay.playerMask, this.netplay.mySlot, this.netplay.tvMode);
       },
     });
     this.phonePadMode = false;
@@ -1463,8 +1464,13 @@ class EmulatorApp {
       const slotIdx = tvOnly ? (i + 1) : i;
       const joined = slotIdx < 4 && (mask & (1 << slotIdx)) !== 0;
       const isYou = mySlot >= 0 && slotIdx === mySlot && !(tvOnly && mySlot === this.netplay.authoritySlot);
+      const hasInput =
+        joined &&
+        (this.netplay.padPeerMask & (1 << slotIdx)) !== 0 &&
+        this.netplay.padSlotMasks[slotIdx] !== 0;
       el.classList.toggle('joined', joined);
       el.classList.toggle('you', isYou);
+      el.classList.toggle('active-input', hasInput);
       el.textContent = isYou ? `P${i + 1}*` : `P${i + 1}`;
     });
   }

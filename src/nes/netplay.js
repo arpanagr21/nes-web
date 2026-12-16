@@ -111,6 +111,7 @@ export class NetplayClient {
     this.padSlotPorts = new Uint8Array(4);
     this.padPkt = new Uint8Array(3);
     this.lastPadMask = 0;
+    this.lastDispatchedPadMask = -1;
     this.padKeepaliveTimer = null;
 
     this.localRomBytes = null;
@@ -259,6 +260,7 @@ export class NetplayClient {
     this.padSlotMasks.fill(0);
     this.padSlotPorts.fill(0);
     this.lastPadMask = 0;
+    this.lastDispatchedPadMask = -1;
     const sep = wsUrl.includes('?') ? '&' : '?';
     this.wsUrl = wsUrl.includes('pk=') ? wsUrl : `${wsUrl}${sep}pk=${encodeURIComponent(this.playerKey)}`;
     this.onStatus('connecting');
@@ -541,14 +543,6 @@ export class NetplayClient {
         }
         this.nes.setFourScore(this.fourScore);
         this.syncWebRTCPeers();
-        if (
-          this.needsSyncOnJoin &&
-          this.mySlot !== this.authoritySlot &&
-          (this.playerMask & (1 << this.authoritySlot)) !== 0
-        ) {
-          // Ask host to reset stale WebRTC peer from prior session if reconnecting
-          this.sendSignal(this.authoritySlot, { resetPeer: true });
-        }
         this.scheduleRomFetchIfNeeded();
         if (this.controllerOnly) {
           this.needsSyncOnJoin = false;
@@ -1122,20 +1116,27 @@ export class NetplayClient {
     this.dispatchPadPacket(clean);
   }
 
-  dispatchPadPacket(cleanMask) {
+  dispatchPadPacket(cleanMask, forceWs = false) {
     const port = this.getLockedPortForSlot(this.mySlot);
+    const clean = cleanMask & 0xff;
     this.padPkt[0] = NET_MSG.PAD_INPUT;
     this.padPkt[1] = ((port & 0x03) << 2) | (this.mySlot & 0x03);
-    this.padPkt[2] = cleanMask & 0xff;
+    this.padPkt[2] = clean;
+    const transitioned = clean !== this.lastDispatchedPadMask;
+    this.lastDispatchedPadMask = clean;
+
+    let sentP2P = false;
     const authPeer = this.peers.get(this.authoritySlot);
-    // Use reliable ordered syncDc over P2P (or WS fallback) so single-shot button presses & releases never drop
     if (authPeer?.syncDc?.readyState === 'open' && authPeer.syncDc.bufferedAmount < 65536) {
       try {
         authPeer.syncDc.send(this.padPkt);
-        return;
+        sentP2P = true;
       } catch {}
     }
-    this.sendBytes(this.padPkt);
+    // Always mirror button transitions over WS (3 bytes) as guaranteed backup against NAT/AP-isolated WebRTC drops
+    if (!sentP2P || transitioned || forceWs) {
+      this.sendBytes(this.padPkt);
+    }
   }
 
   sendInputPacket() {
