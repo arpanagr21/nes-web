@@ -149,9 +149,16 @@ class EmulatorApp {
         const pct = total > 0 ? Math.min(100, Math.round((rx / total) * 100)) : 0;
         $('net-state').textContent = `SYNCING ROM ${pct}%`;
       },
-      onPadInput: () => {
+      onPadInput: ({ mask }) => {
         if (this.netplay.tvMode) this.applyCombinedTvMasks();
         this.renderNetPlayers(this.netplay.playerMask, this.netplay.mySlot, this.netplay.tvMode);
+        if (mask !== 0) {
+          const now = Date.now();
+          if (!this.lastDiagAt || now - this.lastDiagAt >= 500) {
+            this.lastDiagAt = now;
+            this.netplay.sendHostDiag({ running: this.running, paused: this.paused });
+          }
+        }
       },
     });
     this.phonePadMode = false;
@@ -814,6 +821,10 @@ class EmulatorApp {
     this.pendingInvite = null;
     if (!this.running || !this.currentCrc) {
       await this.launchDemoRom();
+    } else if (this.paused) {
+      this.paused = false;
+      $('btn-pause').textContent = 'PAUSE';
+      this.updateStatusDot();
     }
     try {
       const fourScore = $('chk-net-fourscore').checked;

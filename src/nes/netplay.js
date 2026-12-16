@@ -21,6 +21,7 @@ export const NET_MSG = {
   PAD_INPUT: 0x11,
   HOST_MODE: 0x12,
   LEAVE: 0x13,
+  HOST_DIAG: 0x14,
 };
 
 const MAX_P2P_ROM_BYTES = 2 * 1024 * 1024;
@@ -813,6 +814,19 @@ export class NetplayClient {
         break;
       }
     }
+  }
+
+  sendHostDiag({ running, paused }) {
+    if (this.controllerOnly || !this.roomJoined || this.mySlot !== this.authoritySlot) return;
+    const pkt = new Uint8Array(12);
+    const dv = new DataView(pkt.buffer);
+    pkt[0] = NET_MSG.HOST_DIAG;
+    dv.setUint32(1, (this.nes.ppu?.frameCount || 0) >>> 0, true);
+    dv.setUint32(5, (this.nes.cartridge ? this.nes.stateHash() : 0) >>> 0, true);
+    pkt[9] = (this.nes.controller1?.state || 0) & 0xff;
+    pkt[10] = (this.nes.controller2?.state || 0) & 0xff;
+    pkt[11] = (running ? 1 : 0) | (paused ? 2 : 0) | (this.tvMode ? 4 : 0);
+    this.sendBytes(pkt);
   }
 
   requestResync(force = false) {

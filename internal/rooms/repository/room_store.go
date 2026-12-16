@@ -47,6 +47,7 @@ const (
 	MsgPadInput   byte = 0x11
 	MsgHostMode   byte = 0x12
 	MsgLeave      byte = 0x13
+	MsgHostDiag   byte = 0x14
 )
 
 const (
@@ -876,6 +877,15 @@ func (c *Client) handleMessage(msg []byte) {
 		c.playerKey = ""
 		c.room.mu.Unlock()
 		c.close()
+
+	case MsgHostDiag:
+		// [0x14][frame u32][hash u32][c1][c2][flags: bit0=running, bit1=paused, bit2=tvMode]
+		if len(msg) != 12 {
+			return
+		}
+		frame := uint32(msg[1]) | uint32(msg[2])<<8 | uint32(msg[3])<<16 | uint32(msg[4])<<24
+		hash := uint32(msg[5]) | uint32(msg[6])<<8 | uint32(msg[7])<<16 | uint32(msg[8])<<24
+		slog.Info("ws host diag", "room", c.room.Code, "slot", c.slot, "frame", frame, "hash", hash, "c1", msg[9], "c2", msg[10], "running", (msg[11]&1) != 0, "paused", (msg[11]&2) != 0, "tvMode", (msg[11]&4) != 0)
 	}
 }
 
