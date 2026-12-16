@@ -436,6 +436,8 @@ export class PPU {
         this.incY();
       } else if (cy === 257 && this.isRenderingEnabled()) {
         this.copyHorizontal();
+      } else if (cy === 260 && this.isRenderingEnabled() && this.cartridge) {
+        this.cartridge.onScanline();
       }
     } else if (sl === 241 && cy === 1) {
       this.status |= 0x80; // VBlank start
@@ -447,6 +449,8 @@ export class PPU {
         this.status &= ~0xe0; // Clear VBlank, Sprite 0 Hit, Overflow
       } else if (cy === 257 && this.isRenderingEnabled()) {
         this.copyHorizontal();
+      } else if (cy === 260 && this.isRenderingEnabled() && this.cartridge) {
+        this.cartridge.onScanline();
       } else if (cy >= 280 && cy <= 304 && this.isRenderingEnabled()) {
         this.copyVertical();
       }

@@ -117,6 +117,9 @@ export class NES {
       this.ppu.step();
       this.ppu.step();
     }
+    if (this.cartridge && this.cartridge.isIrqAsserted()) {
+      this.cpu.triggerIRQ();
+    }
     return cpuCycles;
   }
 
@@ -267,10 +270,20 @@ export class NES {
     if (cart.mapperId === 1) {
       w8(m.shiftRegister); w8(m.control); w8(m.chrBank0); w8(m.chrBank1);
       w8(m.prgBank); w8(m.prgRamEnabled ? 1 : 0);
-    } else if (cart.mapperId === 2) {
+    } else if (cart.mapperId === 2 || cart.mapperId === 7 || cart.mapperId === 71) {
       w8(m.prgBank);
     } else if (cart.mapperId === 3) {
       w8(m.chrBank);
+    } else if (cart.mapperId === 4) {
+      wBytes(m.regs);
+      w8(m.bankSelect); w8(m.prgRamEnabled ? 1 : 0); w8(m.prgRamWriteProtect ? 1 : 0);
+      w8(m.irqLatch); w8(m.irqCounter); w8(m.irqReload ? 1 : 0);
+      w8(m.irqEnabled ? 1 : 0); w8(m.irqAsserted ? 1 : 0);
+    } else if (cart.mapperId === 9 || cart.mapperId === 10) {
+      w8(m.prgBank); w8(m.chrFd0); w8(m.chrFe0); w8(m.chrFd1); w8(m.chrFe1);
+      w8(m.latch0); w8(m.latch1);
+    } else if (cart.mapperId === 11 || cart.mapperId === 66) {
+      w8(m.prgBank); w8(m.chrBank);
     }
     wBytes(cart.prgRam); // 8192
     if (cart.hasChrRam) {
@@ -398,10 +411,20 @@ export class NES {
     if (savedMapper === 1 && cart.mapperId === 1) {
       m.shiftRegister = r8(); m.control = r8(); m.chrBank0 = r8(); m.chrBank1 = r8();
       m.prgBank = r8(); m.prgRamEnabled = r8() !== 0;
-    } else if (savedMapper === 2 && cart.mapperId === 2) {
+    } else if ((savedMapper === 2 || savedMapper === 7 || savedMapper === 71) && cart.mapperId === savedMapper) {
       m.prgBank = r8();
     } else if (savedMapper === 3 && cart.mapperId === 3) {
       m.chrBank = r8();
+    } else if (savedMapper === 4 && cart.mapperId === 4) {
+      rBytes(m.regs);
+      m.bankSelect = r8(); m.prgRamEnabled = r8() !== 0; m.prgRamWriteProtect = r8() !== 0;
+      m.irqLatch = r8(); m.irqCounter = r8(); m.irqReload = r8() !== 0;
+      m.irqEnabled = r8() !== 0; m.irqAsserted = r8() !== 0;
+    } else if ((savedMapper === 9 || savedMapper === 10) && cart.mapperId === savedMapper) {
+      m.prgBank = r8(); m.chrFd0 = r8(); m.chrFe0 = r8(); m.chrFd1 = r8(); m.chrFe1 = r8();
+      m.latch0 = r8(); m.latch1 = r8();
+    } else if ((savedMapper === 11 || savedMapper === 66) && cart.mapperId === savedMapper) {
+      m.prgBank = r8(); m.chrBank = r8();
     }
     rBytes(cart.prgRam);
     if (hasChrRam && cart.hasChrRam) {

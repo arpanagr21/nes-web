@@ -118,3 +118,49 @@ test('CPU JSR/RTS and NMI/IRQ handling', () => {
   assert.equal(cpu.a, 0x55);
   assert.equal(cpu.getFlag(FLAG_Z), false);
 });
+
+test('CPU unofficial ANC/ALR/ARR/AXS opcodes and deferred level IRQ after CLI', () => {
+  const { cpu, bus } = makeCpu([
+    0xa9, 0xff, // LDA #$FF
+    0x0b, 0x85, // ANC #$85 -> A=$85, C=1, N=1
+    0x4b, 0x06, // ALR #$06 -> A=$85&$06=$04 -> LSR -> A=$02, C=0
+    0x38,       // SEC
+    0x6b, 0xff, // ARR #$FF -> ($02>>1)|$80 = $81, C=0, V=1
+    0xa9, 0x30, // LDA #$30
+    0xa2, 0x18, // LDX #$18 (A&X = $10)
+    0xcb, 0x05, // AXS #$05 -> X=$10-$05=$0B, C=1
+    0x58,       // CLI (allows pending IRQ to fire on next step)
+    0xea,       // NOP
+  ]);
+  bus.mem[0xfffe] = 0x00;
+  bus.mem[0xffff] = 0x91; // IRQ -> $9100
+  bus.mem[0x9100] = 0x40; // RTI
+
+  cpu.triggerIRQ(); // While I=1 on reset, stays pending
+  cpu.step(); // LDA #$FF
+  cpu.step(); // ANC #$85
+  assert.equal(cpu.a, 0x85);
+  assert.equal(cpu.getFlag(FLAG_C), true);
+  assert.equal(cpu.getFlag(FLAG_N), true);
+
+  cpu.step(); // ALR #$06
+  assert.equal(cpu.a, 0x02);
+  assert.equal(cpu.getFlag(FLAG_C), false);
+
+  cpu.step(); // SEC
+  cpu.step(); // ARR #$FF -> ($02>>1)|$80 = $81, C=0 (bit6=0), V=0 (bit6^bit5=0)
+  assert.equal(cpu.a, 0x81);
+  assert.equal(cpu.getFlag(FLAG_V), false);
+  assert.equal(cpu.getFlag(FLAG_C), false);
+
+  cpu.step(); // LDA #$30
+  cpu.step(); // LDX #$18
+  cpu.step(); // AXS #$05
+  assert.equal(cpu.x, 0x0b);
+  assert.equal(cpu.getFlag(FLAG_C), true);
+
+  cpu.step(); // CLI
+  assert.equal(cpu.getFlag(FLAG_I), false);
+  cpu.step(); // Takes pending IRQ -> $9100
+  assert.equal(cpu.pc, 0x9100);
+});

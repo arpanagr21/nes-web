@@ -94,3 +94,55 @@ test('Four Score 4-player inputs and zero-GC binary rollback determinism', () =>
 
   assert.equal(nes.stateHash(), expectedHash, 'Headless rollback replay must match rendered run bit-for-bit');
 });
+
+test('NES MMC3 (Mapper 4) PPU scanline IRQ fires CPU IRQ and preserves binary rollback state', () => {
+  const header = new Uint8Array([0x4e, 0x45, 0x53, 0x1a, 2, 1, 0x40, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const prg = new Uint8Array(2 * 16384);
+  const chr = new Uint8Array(8192);
+  // Program at $8000 (last bank mapped at $E000 also mirrors vector table at end of bank 3)
+  const code = [
+    0x78,             // SEI
+    0xa9, 0x05,       // LDA #$05
+    0x8d, 0x00, 0xc0, // STA $C000 (IRQ latch = 5)
+    0x8d, 0x01, 0xc0, // STA $C001 (IRQ reload)
+    0x8d, 0x01, 0xe0, // STA $E001 (IRQ enable)
+    0xa9, 0x18,       // LDA #$18
+    0x8d, 0x01, 0x20, // STA $2001 (enable BG + sprite rendering so scanline counter clocks)
+    0x58,             // CLI
+    0x4c, 0x12, 0x80, // JMP $8012 (spin waiting for IRQ)
+  ];
+  prg.set(code, 0); // Bank 0 at $8000
+  // Put same code + vectors in last 8KB bank (offset 0x6000) so $E000..$FFFF has reset/IRQ vectors
+  prg[0x7ffc] = 0x00;
+  prg[0x7ffd] = 0x80; // Reset -> $8000
+  prg[0x7ffe] = 0x00;
+  prg[0x7fff] = 0xe1; // IRQ -> $E100
+  // IRQ handler at $E100 (offset 0x6100): INC $0010, STA $E000 (ack), RTI
+  prg.set([
+    0xe6, 0x10,       // INC $10
+    0x8d, 0x00, 0xe0, // STA $E000
+    0x40,             // RTI
+  ], 0x6100);
+
+  const rom = new Uint8Array(16 + prg.length + chr.length);
+  rom.set(header, 0);
+  rom.set(prg, 16);
+  rom.set(chr, 16 + prg.length);
+
+  const nes = new NES();
+  nes.loadROM(rom);
+  nes.stepFrame(); // Warmup completes pre-render scanline 261 -> frameComplete at scanline 0
+  nes.stepFrame(); // Full 262-scanline frame runs scanlines 0..239
+  assert.ok(nes.bus.ram[0x10] >= 1, `Expected MMC3 scanline IRQ handler to run, count=${nes.bus.ram[0x10]}`);
+
+  const snap = new Uint8Array(24576);
+  const written = nes.saveBinaryState(snap);
+  assert.ok(written > 14000 && written < 24576);
+  const hashBefore = nes.stateHash();
+
+  // Dirty MMC3 registers then restore binary snapshot
+  nes.cartridge.cpuWrite(0x8000, 0x06);
+  nes.cartridge.cpuWrite(0x8001, 1);
+  nes.loadBinaryState(snap);
+  assert.equal(nes.stateHash(), hashBefore);
+});

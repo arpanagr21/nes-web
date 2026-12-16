@@ -72,3 +72,103 @@ test('Cartridge Mapper 2 (UxROM) and Mapper 3 (CNROM)', () => {
   cn.cpuWrite(0x8000, 2);
   assert.equal(cn.ppuRead(0x0000), 0x32);
 });
+
+test('Cartridge Mapper 4 (MMC3) PRG/CHR banking, mirroring, and scanline IRQ', () => {
+  // 4 * 16KB = 8 * 8KB PRG banks, 2 * 8KB = 16 * 1KB CHR banks
+  const rom = buildTestRom({ mapper: 4, prgBanks: 4, chrBanks: 2 });
+  // Tag every 8KB PRG bank and every 1KB CHR bank uniquely
+  const headerLen = 16;
+  for (let b = 0; b < 8; b++) rom[headerLen + b * 0x2000] = 0xa0 + b;
+  const chrStart = headerLen + 4 * 16384;
+  for (let b = 0; b < 16; b++) rom[chrStart + b * 0x0400] = 0x50 + b;
+
+  const cart = new Cartridge(rom);
+  assert.equal(cart.mapperId, 4);
+  assert.equal(cart.mapperName, 'MMC3');
+
+  // PRG mode 0: $8000 = R6, $A000 = R7, $C000 = second-last (6), $E000 = last (7)
+  cart.cpuWrite(0x8000, 0x06); // select R6, PRG mode 0
+  cart.cpuWrite(0x8001, 2);
+  cart.cpuWrite(0x8000, 0x07); // select R7
+  cart.cpuWrite(0x8001, 4);
+  assert.equal(cart.cpuRead(0x8000), 0xa2);
+  assert.equal(cart.cpuRead(0xa000), 0xa4);
+  assert.equal(cart.cpuRead(0xc000), 0xa6);
+  assert.equal(cart.cpuRead(0xe000), 0xa7);
+
+  // PRG mode 1: $8000 fixed to second-last (6), $C000 switched to R6 (2)
+  cart.cpuWrite(0x8000, 0x46);
+  assert.equal(cart.cpuRead(0x8000), 0xa6);
+  assert.equal(cart.cpuRead(0xc000), 0xa2);
+
+  // CHR mode 0: R2 at $1000, R0 (2KB aligned) at $0000/$0400
+  cart.cpuWrite(0x8000, 0x00);
+  cart.cpuWrite(0x8001, 5); // aligned down to 4 -> banks 4 & 5
+  cart.cpuWrite(0x8000, 0x02);
+  cart.cpuWrite(0x8001, 11);
+  assert.equal(cart.ppuRead(0x0000), 0x54);
+  assert.equal(cart.ppuRead(0x0400), 0x55);
+  assert.equal(cart.ppuRead(0x1000), 0x5b);
+
+  // Mirroring & PRG-RAM write protect
+  cart.cpuWrite(0xa000, 1);
+  assert.equal(cart.mirrorMode, MirrorMode.HORIZONTAL);
+  cart.cpuWrite(0xa000, 0);
+  assert.equal(cart.mirrorMode, MirrorMode.VERTICAL);
+
+  cart.cpuWrite(0x6000, 0x33);
+  cart.cpuWrite(0xa001, 0xc0); // enabled + write-protected
+  cart.cpuWrite(0x6000, 0x99);
+  assert.equal(cart.cpuRead(0x6000), 0x33);
+
+  // Scanline IRQ latch=2 -> reload + 2 decrements -> asserts IRQ on 3rd clock
+  cart.cpuWrite(0xc000, 2);
+  cart.cpuWrite(0xc001, 0);
+  cart.cpuWrite(0xe001, 0);
+  cart.onScanline(); // counter = 2
+  assert.equal(cart.isIrqAsserted(), false);
+  cart.onScanline(); // counter = 1
+  assert.equal(cart.isIrqAsserted(), false);
+  cart.onScanline(); // counter = 0 -> assert IRQ
+  assert.equal(cart.isIrqAsserted(), true);
+  cart.cpuWrite(0xe000, 0); // acknowledge & disable
+  assert.equal(cart.isIrqAsserted(), false);
+});
+
+test('Cartridge Mappers 7 (AxROM), 9 (MMC2), 11 (ColorDreams), 66 (GxROM), 71 (Camerica)', () => {
+  const axRom = buildTestRom({ mapper: 7, prgBanks: 4, chrBanks: 0 });
+  axRom[16] = 0x10;
+  axRom[16 + 0x8000] = 0x20;
+  const ax = new Cartridge(axRom);
+  assert.equal(ax.cpuRead(0x8000), 0x10);
+  ax.cpuWrite(0x8000, 0x11); // bank 1 + single-screen upper
+  assert.equal(ax.cpuRead(0x8000), 0x20);
+  assert.equal(ax.mirrorMode, MirrorMode.ONE_SCREEN_UPPER);
+
+  const mmc2Rom = buildTestRom({ mapper: 9, prgBanks: 2, chrBanks: 2 });
+  const chrBase = 16 + 2 * 16384;
+  mmc2Rom[chrBase + 1 * 0x1000] = 0x71; // 4KB CHR bank 1 ($FD)
+  mmc2Rom[chrBase + 2 * 0x1000] = 0x72; // 4KB CHR bank 2 ($FE)
+  const mmc2 = new Cartridge(mmc2Rom);
+  mmc2.cpuWrite(0xb000, 1); // latch0 FD -> bank 1
+  mmc2.cpuWrite(0xc000, 2); // latch0 FE -> bank 2
+  assert.equal(mmc2.ppuRead(0x0000), 0x72); // default latch0 = 0xFE
+  mmc2.ppuRead(0x0fd8); // triggers latch0 = 0xFD
+  assert.equal(mmc2.ppuRead(0x0000), 0x71);
+
+  const cd = new Cartridge(buildTestRom({ mapper: 11, prgBanks: 4, chrBanks: 4 }));
+  cd.cpuWrite(0x8000, 0x21); // PRG bank 1, CHR bank 2
+  assert.equal(cd.cpuRead(0x8000), 0x12);
+  assert.equal(cd.ppuRead(0x0000), 0x32);
+
+  const gx = new Cartridge(buildTestRom({ mapper: 66, prgBanks: 4, chrBanks: 4 }));
+  gx.cpuWrite(0x8000, 0x12); // PRG bank 1, CHR bank 2
+  assert.equal(gx.cpuRead(0x8000), 0x12);
+  assert.equal(gx.ppuRead(0x0000), 0x32);
+
+  const cam = new Cartridge(buildTestRom({ mapper: 71, prgBanks: 4, chrBanks: 0 }));
+  cam.cpuWrite(0x9000, 0x10);
+  assert.equal(cam.mirrorMode, MirrorMode.ONE_SCREEN_UPPER);
+  cam.cpuWrite(0xc000, 2);
+  assert.equal(cam.cpuRead(0x8000), 0x12);
+});

@@ -329,6 +329,12 @@ def(0x7b, 'RRA', AM.ABY, 7);
 def(0x63, 'RRA', AM.IZX, 8);
 def(0x73, 'RRA', AM.IZY, 8);
 
+def(0x0b, 'ANC', AM.IMM, 2);
+def(0x2b, 'ANC', AM.IMM, 2);
+def(0x4b, 'ALR', AM.IMM, 2);
+def(0x6b, 'ARR', AM.IMM, 2);
+def(0xcb, 'AXS', AM.IMM, 2);
+
 export class CPU {
   constructor(bus) {
     this.bus = bus;
@@ -544,11 +550,8 @@ export class CPU {
     if (this.nmiPending) {
       return this.handleNMI();
     }
-    if (this.irqPending) {
-      this.irqPending = false;
-      if (!this.getFlag(FLAG_I)) {
-        return this.handleIRQ();
-      }
+    if (this.irqPending && !this.getFlag(FLAG_I)) {
+      return this.handleIRQ();
     }
 
     const opcode = this.read(this.pc);
@@ -839,6 +842,34 @@ export class CPU {
         const rotated = (val >> 1) | c;
         this.write(addr, rotated);
         this.adc(rotated);
+        break;
+      }
+      case 'ANC': {
+        const val = this.read(addr);
+        this.a = this.setZN(this.a & val);
+        this.setFlag(FLAG_C, (this.a & 0x80) !== 0);
+        break;
+      }
+      case 'ALR': {
+        const val = this.a & this.read(addr);
+        this.setFlag(FLAG_C, (val & 0x01) !== 0);
+        this.a = this.setZN(val >> 1);
+        break;
+      }
+      case 'ARR': {
+        const t = this.a & this.read(addr);
+        const c = this.getFlag(FLAG_C) ? 0x80 : 0;
+        const res = ((t >> 1) | c) & 0xff;
+        this.a = this.setZN(res);
+        this.setFlag(FLAG_C, (res & 0x40) !== 0);
+        this.setFlag(FLAG_V, (((res >> 6) ^ (res >> 5)) & 1) !== 0);
+        break;
+      }
+      case 'AXS': {
+        const val = this.read(addr);
+        const ax = this.a & this.x;
+        this.setFlag(FLAG_C, ax >= val);
+        this.x = this.setZN((ax - val) & 0xff);
         break;
       }
     }
