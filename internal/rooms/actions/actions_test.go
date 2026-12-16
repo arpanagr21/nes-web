@@ -442,4 +442,18 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	if wrongInfo[0] != repository.MsgRoomInfo || string(wrongInfo[5:13]) != "cafe1234" {
 		t.Fatalf("expected ROOM_INFO with host crc cafe1234 for guest with mismatched local ROM, got %v", wrongInfo)
 	}
+
+	// 7. Phone Controller mode sends 3-byte MsgPadInput directly to AuthoritySlot with authoritative sender slot stamped
+	writeClientMaskedBinary(t, cGuest, []byte{repository.MsgPadInput, (0 << 2) | 3, 0x81})
+	var gotPad []byte
+	for tries := 0; tries < 5; tries++ {
+		p := readServerBinary(t, br1)
+		if p[0] == repository.MsgPadInput {
+			gotPad = p
+			break
+		}
+	}
+	if len(gotPad) != 3 || (gotPad[1]&0x03) != 1 || ((gotPad[1]>>2)&0x03) != 0 || gotPad[2] != 0x81 {
+		t.Fatalf("expected MsgPadInput stamped with slot=1 targetPort=0 mask=0x81, got %v", gotPad)
+	}
 }

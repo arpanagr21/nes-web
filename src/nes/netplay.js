@@ -18,6 +18,7 @@ export const NET_MSG = {
   ROM_REQ: 0x0e,
   ROM_META: 0x0f,
   ROM_CHUNK: 0x10,
+  PAD_INPUT: 0x11,
 };
 
 const MAX_P2P_ROM_BYTES = 2 * 1024 * 1024;
@@ -99,6 +100,14 @@ export class NetplayClient {
     this.onJoinRequest = callbacks.onJoinRequest || (() => {});
     this.onRomReceived = callbacks.onRomReceived || (() => {});
     this.onRomProgress = callbacks.onRomProgress || (() => {});
+    this.onPadInput = callbacks.onPadInput || (() => {});
+
+    this.controllerOnly = false;
+    this.tvMode = false;
+    this.padPeerMask = 0;
+    this.padSlotMasks = new Uint8Array(4);
+    this.padSlotPorts = new Uint8Array(4);
+    this.padPkt = new Uint8Array(3);
 
     this.localRomBytes = null;
     this.localRomName = '';
@@ -124,6 +133,8 @@ export class NetplayClient {
     this.playerMask = 1;
     this.fourScore = false;
     this.inputDelay = 0;
+    this.autoInputDelay = false;
+    this.lastEagerMask = -1;
     this.frame = 0;
     this.rttMs = 0;
     this.rollbackCount = 0;
@@ -226,7 +237,7 @@ export class NetplayClient {
     this.localRomCrc = crc32 || '';
   }
 
-  connect({ wsUrl }) {
+  connect({ wsUrl, controllerOnly = false, tvMode = false }) {
     this.clearTimers();
     this.closeAllPeers();
     if (this.ws) {
@@ -238,6 +249,11 @@ export class NetplayClient {
     this.roomCrc = '';
     this.rxRom = null;
     this.romRequestedForRoom = false;
+    this.controllerOnly = Boolean(controllerOnly);
+    this.tvMode = Boolean(tvMode);
+    this.padPeerMask = 0;
+    this.padSlotMasks.fill(0);
+    this.padSlotPorts.fill(0);
     const sep = wsUrl.includes('?') ? '&' : '?';
     this.wsUrl = wsUrl.includes('pk=') ? wsUrl : `${wsUrl}${sep}pk=${encodeURIComponent(this.playerKey)}`;
     this.openSocket(true);
@@ -490,7 +506,9 @@ export class NetplayClient {
           this.sendSignal(this.authoritySlot, { resetPeer: true });
         }
         this.scheduleRomFetchIfNeeded();
-        if (this.needsRoomRom()) {
+        if (this.controllerOnly) {
+          this.needsSyncOnJoin = false;
+        } else if (this.needsRoomRom()) {
           // Strict 2-phase join: acquire & boot matching ROM from peers before requesting/loading game state
           this.needsSyncOnJoin = false;
           this.onStatus('fetching_rom');
@@ -582,6 +600,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.STATE_SYNC: {
+        if (this.controllerOnly) return;
         if (pkt.length < 6 || !this.nes.cartridge || this.needsRoomRom()) return;
         if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
         // Accept sync if we're not the authority (or if server sent escrow checkpoint on solo reconnect)
@@ -622,6 +641,7 @@ export class NetplayClient {
       }
 
       case NET_MSG.HASH: {
+        if (this.controllerOnly) return;
         if (this.mySlot === this.authoritySlot || pkt.length !== 9 || !this.nes.cartridge || this.needsRoomRom()) return;
         if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
         const hostFrame = dv.getUint32(1, true);
@@ -733,6 +753,20 @@ export class NetplayClient {
         }
         break;
       }
+
+      case NET_MSG.PAD_INPUT: {
+        if (pkt.length !== 3 || this.controllerOnly) return;
+        const rawMeta = pkt[1];
+        const sender = fromPeerSlot !== null ? fromPeerSlot : (rawMeta & 0x03);
+        const port = (rawMeta >> 2) & 0x03;
+        const mask = pkt[2] & 0xff;
+        this.lastHeardAt[sender] = Date.now();
+        this.padPeerMask |= (1 << sender);
+        this.padSlotPorts[sender] = port;
+        this.padSlotMasks[sender] = mask;
+        this.onPadInput({ slot: sender, port, mask });
+        break;
+      }
     }
   }
 
@@ -785,6 +819,7 @@ export class NetplayClient {
     if (this.mySlot === this.authoritySlot) {
       for (let s = 0; s < 4; s++) {
         if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+        if ((this.padPeerMask & (1 << s)) !== 0) continue;
         if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1000) {
           const estPeerFrame = this.confirmedFrame[s] + halfRttFrames;
           if (this.frame - estPeerFrame > Math.max(8, halfRttFrames + 6)) {
@@ -849,6 +884,7 @@ export class NetplayClient {
     const maxLead = Math.max(14, Math.ceil((this.rttMs || 0) / 16.67) + 10);
     for (let s = 0; s < 4; s++) {
       if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+      if ((this.padPeerMask & (1 << s)) !== 0) continue;
       if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1200) {
         if (this.frame - this.confirmedFrame[s] > maxLead) {
           return true;
@@ -875,16 +911,18 @@ export class NetplayClient {
     }
   }
 
-  stepFrame(localMask) {
-    if (!this.nes.cartridge || !this.roomJoined || this.needsRoomRom()) return;
-    if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
+  getEffectiveInputDelay() {
+    if (!this.autoInputDelay) return this.inputDelay;
+    const isP2p = this.getTransportLabel() === 'P2P';
+    const rtt = this.rttMs || 0;
+    if (isP2p && rtt <= 25) return 0;
+    if (rtt > 0 && rtt <= 65) return 1;
+    if (rtt > 65) return 2;
+    return isP2p ? 0 : 1;
+  }
 
-    // 1. Record & send local input at (frame + inputDelay)
-    const targetFrame = this.frame + this.inputDelay;
-    this.inputs[this.mySlot][targetFrame & 255] = localMask & 0xff;
-    this.confirmedFrame[this.mySlot] = targetFrame;
-
-    const m0 = localMask & 0xff;
+  emitInputForFrame(targetFrame, mask) {
+    const m0 = mask & 0xff;
     const m1 = targetFrame >= 1 ? this.inputs[this.mySlot][(targetFrame - 1) & 255] : 0;
     const m2 = targetFrame >= 2 ? this.inputs[this.mySlot][(targetFrame - 2) & 255] : 0;
     const m3 = targetFrame >= 3 ? this.inputs[this.mySlot][(targetFrame - 3) & 255] : 0;
@@ -904,6 +942,30 @@ export class NetplayClient {
     this.p2pInputPkt[5] = m2;
     this.p2pInputPkt[6] = m3;
     this.sendInputPacket();
+  }
+
+  sendEagerInput(localMask) {
+    if (!this.roomJoined || !this.nes.cartridge || this.needsRoomRom()) return;
+    if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
+    const clean = localMask & 0xff;
+    if (clean === this.lastEagerMask) return;
+    this.lastEagerMask = clean;
+    const targetFrame = this.frame + this.getEffectiveInputDelay();
+    this.inputs[this.mySlot][targetFrame & 255] = clean;
+    this.emitInputForFrame(targetFrame, clean);
+  }
+
+  stepFrame(localMask) {
+    if (!this.nes.cartridge || !this.roomJoined || this.needsRoomRom()) return;
+    if (this.roomCrc && this.nes.cartridge.crc32 !== this.roomCrc) return;
+
+    // 1. Record & send local input at (frame + effective inputDelay)
+    const targetFrame = this.frame + this.getEffectiveInputDelay();
+    const clean = localMask & 0xff;
+    this.lastEagerMask = clean;
+    this.inputs[this.mySlot][targetFrame & 255] = clean;
+    this.confirmedFrame[this.mySlot] = targetFrame;
+    this.emitInputForFrame(targetFrame, clean);
 
     // 2. Rollback & headless catch-up if any remote input mispredicted
     if (this.rollbackToFrame !== null && this.rollbackToFrame < this.frame) {
@@ -962,6 +1024,7 @@ export class NetplayClient {
     let p2pOpen = 0;
     for (let s = 0; s < 4; s++) {
       if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+      if (this.controllerOnly && s !== this.authoritySlot) continue;
       remoteCount++;
       const peer = this.peers.get(s);
       if (peer?.dc?.readyState === 'open') p2pOpen++;
@@ -969,6 +1032,26 @@ export class NetplayClient {
     if (remoteCount > 0 && p2pOpen === remoteCount) return 'P2P';
     if (p2pOpen > 0) return 'P2P+WS';
     return 'WS';
+  }
+
+  isLocalWifiP2P() {
+    return this.getTransportLabel() === 'P2P' && this.rttMs > 0 && this.rttMs <= 20;
+  }
+
+  sendPadMask(mask, targetPort = null) {
+    if (!this.controllerOnly || !this.roomJoined) return;
+    const port = targetPort !== null ? (targetPort & 0x03) : Math.max(0, (this.mySlot - 1) & 0x03);
+    this.padPkt[0] = NET_MSG.PAD_INPUT;
+    this.padPkt[1] = ((port & 0x03) << 2) | (this.mySlot & 0x03);
+    this.padPkt[2] = mask & 0xff;
+    const authPeer = this.peers.get(this.authoritySlot);
+    if (authPeer?.dc?.readyState === 'open' && authPeer.dc.bufferedAmount < 65536) {
+      try {
+        authPeer.dc.send(this.padPkt);
+        return;
+      } catch {}
+    }
+    this.sendBytes(this.padPkt);
   }
 
   sendInputPacket() {
@@ -1005,7 +1088,8 @@ export class NetplayClient {
   syncWebRTCPeers() {
     if (typeof RTCPeerConnection === 'undefined' || !this.roomJoined) return;
     for (let s = 0; s < 4; s++) {
-      const active = s !== this.mySlot && (this.playerMask & (1 << s)) !== 0;
+      const wantPeer = this.controllerOnly ? s === this.authoritySlot : s !== this.mySlot;
+      const active = wantPeer && (this.playerMask & (1 << s)) !== 0;
       if (!active) {
         this.closePeer(s);
       } else if (!this.peers.has(s)) {
@@ -1050,6 +1134,7 @@ export class NetplayClient {
     let pc;
     try {
       pc = new RTCPeerConnection({
+        iceCandidatePoolSize: 4,
         iceServers: [
           { urls: 'stun:stun.cloudflare.com:3478' },
           { urls: 'stun:stun.l.google.com:19302' },
@@ -1180,7 +1265,7 @@ export class NetplayClient {
   }
 
   needsRoomRom() {
-    if (!this.roomJoined || this.mySlot === this.authoritySlot || !this.roomCrc) return false;
+    if (this.controllerOnly || !this.roomJoined || this.mySlot === this.authoritySlot || !this.roomCrc) return false;
     return !this.nes.cartridge || this.nes.cartridge.crc32 !== this.roomCrc;
   }
 

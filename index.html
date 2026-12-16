@@ -115,6 +115,18 @@
           </div>
 
           <!-- Classic NES Faceplate Virtual Controller -->
+          <div class="phone-pad-hud hidden" id="phone-pad-hud">
+            <div class="phone-pad-meta">
+              <strong id="phone-pad-room">REMOTE PAD</strong>
+              <span class="muted" id="phone-pad-status">CONNECTING...</span>
+            </div>
+            <div class="phone-pad-ports" role="group" aria-label="Controller Port">
+              <button type="button" class="btn btn-xs btn-gold pad-port-btn active" data-port="0">P1</button>
+              <button type="button" class="btn btn-xs btn-secondary pad-port-btn" data-port="1">P2</button>
+              <button type="button" class="btn btn-xs btn-secondary pad-port-btn" data-port="2">P3</button>
+              <button type="button" class="btn btn-xs btn-danger" id="btn-exit-phone-pad">EXIT</button>
+            </div>
+          </div>
           <div class="virtual-pad pixel-box hidden" id="virtual-pad">
             <div class="dpad">
               <button class="pad-btn up" data-btn="UP">▲</button>
@@ -266,17 +278,20 @@
               <div class="net-host-row">
                 <input type="text" id="net-custom-code" maxlength="12" placeholder="Room name (optional, e.g. MOJ1)" />
                 <button class="btn btn-primary btn-sm" id="btn-host-room">HOST ROOM</button>
+                <button class="btn btn-gold btn-sm" id="btn-host-tv" title="Use this laptop as TV screen while phones connect as P1/P2 controllers">TV PADS</button>
               </div>
 
               <div class="net-share-row hidden" id="net-share-row">
                 <input type="text" id="net-share-link" readonly />
                 <button class="btn btn-gold btn-sm" id="btn-copy-invite">COPY</button>
+                <button class="btn btn-secondary btn-sm" id="btn-copy-pad-link" title="Copy direct Phone Controller link">PAD LINK</button>
                 <button class="btn btn-danger btn-sm" id="btn-leave-room">LEAVE</button>
               </div>
 
               <div class="net-join-row">
                 <input type="text" id="net-invite-input" placeholder="Invite URL, ROOM:TOKEN, or Room Code (e.g. N928)" />
                 <button class="btn btn-secondary btn-sm" id="btn-join-room">JOIN</button>
+                <button class="btn btn-gold btn-sm" id="btn-join-pad" title="Connect this phone as a wireless controller only (no ROM download)">AS PAD</button>
               </div>
             </div>
 
@@ -318,7 +333,8 @@
               <label class="net-delay-row">
                 <span>INPUT DELAY</span>
                 <select id="sel-input-delay">
-                  <option value="0" selected>0 FRAMES (INSTANT)</option>
+                  <option value="auto" selected>AUTO (0F P2P / 1-2F WAN)</option>
+                  <option value="0">0 FRAMES (INSTANT)</option>
                   <option value="1">1 FRAME (16MS)</option>
                   <option value="2">2 FRAMES (33MS)</option>
                   <option value="3">3 FRAMES (50MS)</option>
@@ -357,6 +373,10 @@
             <label class="toggle-row">
               <input type="checkbox" id="chk-smooth" />
               <span>BILINEAR SMOOTH (OFF = PIXELS)</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="chk-runahead" />
+              <span>1-FRAME RUN-AHEAD (-16MS LAG)</span>
             </label>
           </div>
         </aside>

@@ -476,3 +476,95 @@ test('Guest requests ROM from peers first and only syncs game state after bootin
   assert.equal(guest.frame, host.frame);
   assert.equal(nesGuest.stateHash(), nesHost.stateHash());
 });
+
+test('Eager keypress input dispatch, AUTO delay tiers, and 1-frame Run-Ahead keep canonical state exact', () => {
+  const rom = createBuiltInMazeRom();
+  const nesHost = new NES();
+  nesHost.loadROM(rom);
+  const host = new NetplayClient(nesHost);
+  host.autoInputDelay = true;
+
+  // Test AUTO input delay across P2P LAN vs WAN RTT tiers
+  host.peers.set(1, { dc: { readyState: 'open' } });
+  host.playerMask = 0x03;
+  host.mySlot = 0;
+  host.roomJoined = true;
+  host.rttMs = 3;
+  assert.equal(host.getEffectiveInputDelay(), 0);
+  host.rttMs = 45;
+  assert.equal(host.getEffectiveInputDelay(), 1);
+  host.rttMs = 150;
+  assert.equal(host.getEffectiveInputDelay(), 2);
+
+  // Eager input sends packet immediately before stepFrame ticks
+  const sent = [];
+  host.peers.delete(1);
+  host.sendBytes = (pkt) => sent.push(new Uint8Array(pkt));
+  host.rttMs = 3;
+  host.sendEagerInput(1 << Button.A);
+  host.sendEagerInput(1 << Button.A); // duplicate mask ignored
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][0], NET_MSG.INPUT);
+  assert.equal(sent[0][6], 1 << Button.A);
+
+  // 1-frame Run-Ahead renders ahead without mutating canonical NES hash or queuing extra audio
+  nesHost.stepFrame(true);
+  nesHost.consumeAudioSamples();
+  const canonicalHash = nesHost.stateHash();
+  const snapBuf = new Uint8Array(24576);
+  const len = nesHost.saveBinaryState(snapBuf);
+  nesHost.stepFrame(true, false);
+  assert.equal(nesHost.consumeAudioSamples().length, 0);
+  nesHost.loadBinaryState(snapBuf.subarray(0, len));
+  assert.equal(nesHost.stateHash(), canonicalHash);
+});
+
+test('Phone-as-Controller (controllerOnly) skips ROM download and drives TV Host ports cleanly', () => {
+  const rom = createBuiltInMazeRom();
+  const nesHost = new NES();
+  const cartHost = nesHost.loadROM(rom);
+  const tvHost = new NetplayClient(nesHost);
+  tvHost.tvMode = true;
+
+  const phone1Nes = new NES(); // empty emulator on Phone 1
+  const phone2Nes = new NES(); // empty emulator on Phone 2
+  const phone1 = new NetplayClient(phone1Nes);
+  const phone2 = new NetplayClient(phone2Nes);
+  phone1.controllerOnly = true;
+  phone2.controllerOnly = true;
+
+  const hostOut = [];
+  tvHost.sendBytes = (pkt) => hostOut.push(new Uint8Array(pkt));
+  phone1.sendBytes = (pkt) => {
+    const p = new Uint8Array(pkt);
+    if (p[0] === NET_MSG.PAD_INPUT) p[1] = (p[1] & 0x0c) | 1;
+    tvHost.handlePacket(p, null);
+  };
+  phone2.sendBytes = (pkt) => {
+    const p = new Uint8Array(pkt);
+    if (p[0] === NET_MSG.PAD_INPUT) p[1] = (p[1] & 0x0c) | 2;
+    tvHost.handlePacket(p, null);
+  };
+
+  const crcBytes = new TextEncoder().encode(cartHost.crc32);
+  tvHost.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 0, 0x07, 0, 0, ...crcBytes]));
+  phone1.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 1, 0x07, 0, 0, ...crcBytes]));
+  phone2.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 2, 0x07, 0, 0, ...crcBytes]));
+
+  assert.equal(phone1.needsRoomRom(), false);
+  assert.equal(phone2.needsRoomRom(), false);
+
+  phone1.sendPadMask(1 << Button.RIGHT, 0);
+  phone2.sendPadMask(1 << Button.A, 1);
+
+  assert.equal(tvHost.padPeerMask, 0x06);
+  assert.equal(tvHost.padSlotMasks[1], 1 << Button.RIGHT);
+  assert.equal(tvHost.padSlotPorts[1], 0);
+  assert.equal(tvHost.padSlotMasks[2], 1 << Button.A);
+  assert.equal(tvHost.padSlotPorts[2], 1);
+
+  tvHost.peers.set(1, { dc: { readyState: 'open' } });
+  tvHost.peers.set(2, { dc: { readyState: 'open' } });
+  tvHost.rttMs = 3;
+  assert.equal(tvHost.isLocalWifiP2P(), true);
+});

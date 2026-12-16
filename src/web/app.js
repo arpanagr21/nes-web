@@ -1,4 +1,4 @@
-import { NES } from '../nes/nes.js';
+import { NES, BINARY_STATE_MAX_BYTES } from '../nes/nes.js';
 import { Button } from '../nes/controller.js';
 import { NES_PALETTE } from '../nes/ppu.js';
 import { createBuiltInMazeRom } from '../nes/demo-rom.js';
@@ -111,6 +111,8 @@ class EmulatorApp {
     this.running = false;
     this.paused = false;
     this.turbo = false;
+    this.runAhead = false;
+    this.runAheadBuf = new Uint8Array(BINARY_STATE_MAX_BYTES);
     this.currentRomName = '';
     this.currentCrc = '';
     this.inspectorOpen = false;
@@ -146,7 +148,15 @@ class EmulatorApp {
         const pct = total > 0 ? Math.min(100, Math.round((rx / total) * 100)) : 0;
         $('net-state').textContent = `SYNCING ROM ${pct}%`;
       },
+      onPadInput: () => {
+        if (this.netplay.tvMode) this.applyCombinedTvMasks();
+      },
     });
+    this.phonePadMode = false;
+    this.phonePadPort = 0;
+    this.phonePadPortManual = false;
+    this.tvModeHost = false;
+    this.padPingTimer = null;
     this.currentRoomCode = '';
     this.currentRoomToken = '';
     this.currentHostToken = '';
@@ -187,16 +197,39 @@ class EmulatorApp {
     return pressed ? (mask | (1 << btn)) : (mask & ~(1 << btn));
   }
 
+  applyCombinedTvMasks() {
+    const masks = [
+      this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0],
+      this.keyboardMask[1] | this.gamepadMask[1],
+      this.keyboardMask[2] | this.gamepadMask[2],
+      this.keyboardMask[3] | this.gamepadMask[3],
+    ];
+    if (this.netplay.padPeerMask !== 0) {
+      for (let s = 0; s < 4; s++) {
+        if ((this.netplay.padPeerMask & (1 << s)) !== 0) {
+          const port = this.netplay.padSlotPorts[s] & 0x03;
+          masks[port] |= this.netplay.padSlotMasks[s];
+        }
+      }
+    }
+    this.nes.setControllerMask(1, masks[0]);
+    this.nes.setControllerMask(2, masks[1]);
+    this.nes.setControllerMask(3, masks[2]);
+    this.nes.setControllerMask(4, masks[3]);
+  }
+
   syncInputs() {
     const p1 = this.keyboardMask[0] | this.virtualMask | this.gamepadMask[0];
     this.localInputMask = p1;
-    if (this.netplay.isActive()) {
+    if (this.netplay.controllerOnly) {
+      this.netplay.sendPadMask(p1, this.phonePadPort);
       return;
     }
-    this.nes.setControllerMask(1, p1);
-    this.nes.setControllerMask(2, this.keyboardMask[1] | this.gamepadMask[1]);
-    this.nes.setControllerMask(3, this.keyboardMask[2] | this.gamepadMask[2]);
-    this.nes.setControllerMask(4, this.keyboardMask[3] | this.gamepadMask[3]);
+    if (this.netplay.isActive() && !this.netplay.tvMode) {
+      this.netplay.sendEagerInput(p1);
+      return;
+    }
+    this.applyCombinedTvMasks();
   }
 
   showToast(msg) {
@@ -304,21 +337,36 @@ class EmulatorApp {
       }
     });
 
-    $('sel-input-delay').addEventListener('change', (e) => {
-      this.netplay.inputDelay = Number(e.target.value) || 0;
-    });
+    $('sel-input-delay').addEventListener('change', () => this.applyInputDelaySelection());
 
-    $('btn-host-room').addEventListener('click', () => this.hostRoom());
-    $('btn-join-room').addEventListener('click', () => this.joinFromInput());
+    $('btn-host-room').addEventListener('click', () => this.hostRoom({ tvMode: false }));
+    $('btn-host-tv')?.addEventListener('click', () => this.hostRoom({ tvMode: true }));
+    $('btn-join-room').addEventListener('click', () => this.joinFromInput({ asPad: false }));
+    $('btn-join-pad')?.addEventListener('click', () => this.joinFromInput({ asPad: true }));
     $('btn-leave-room').addEventListener('click', () => this.leaveRoom());
     $('btn-copy-invite').addEventListener('click', () => this.copyInviteLink());
+    $('btn-copy-pad-link')?.addEventListener('click', () => this.copyPadInviteLink());
+    $('btn-exit-phone-pad')?.addEventListener('click', () => this.exitPhonePadMode());
+    document.querySelectorAll('.pad-port-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.phonePadPort = Number(btn.dataset.port) || 0;
+        this.phonePadPortManual = true;
+        this.updatePhonePadPortButtons();
+        this.syncInputs();
+        this.showToast(`Controller assigned to P${this.phonePadPort + 1}`);
+      });
+    });
 
-    // Video options
+    // Video & low-latency display options
     $('chk-crt').addEventListener('change', (e) => {
       $('crt-scanlines').classList.toggle('off', !e.target.checked);
     });
     $('chk-smooth').addEventListener('change', (e) => {
       this.canvas.classList.toggle('smooth', e.target.checked);
+    });
+    $('chk-runahead')?.addEventListener('change', (e) => {
+      this.runAhead = e.target.checked;
+      this.showToast(this.runAhead ? '1-Frame Run-Ahead ON (-16ms display lag)' : 'Run-Ahead OFF');
     });
 
     // SRAM export / import
@@ -592,6 +640,11 @@ class EmulatorApp {
       }
     });
 
+    // Strictly prevent browser elastic pull/scroll anywhere on the virtual gamepad faceplate
+    const vpadEl = $('virtual-pad');
+    vpadEl.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+    vpadEl.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
     // A, B, Select, Start buttons (multi-touch + mouse)
     document.querySelectorAll('#virtual-pad .pill-btn, #virtual-pad .round-btn').forEach((el) => {
       const btn = Button[el.dataset.btn];
@@ -674,6 +727,7 @@ class EmulatorApp {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
     const tokenParam = params.get('t');
+    const padParam = params.get('pad') === '1';
 
     let savedSession = null;
     try {
@@ -691,7 +745,9 @@ class EmulatorApp {
       this.currentRoomCode = savedSession.code;
       this.currentRoomToken = savedSession.token;
       this.currentHostToken = savedSession.hostToken || '';
-      if (savedSession.crc && this.currentCrc !== savedSession.crc) {
+      const asPad = Boolean(savedSession.controllerOnly || padParam);
+      const tvMode = Boolean(savedSession.tvMode);
+      if (!asPad && savedSession.crc && this.currentCrc !== savedSession.crc) {
         try {
           const stored = await this.storage.getRom(savedSession.crc);
           if (stored?.bytes) {
@@ -700,8 +756,11 @@ class EmulatorApp {
         } catch {}
       }
       this.updateShareLink();
-      this.connectToRoom(this.currentRoomCode, this.currentRoomToken, this.currentHostToken, this.currentCrc || 'pending');
-      this.showToast(`Rejoining room ${this.currentRoomCode}...`);
+      this.connectToRoom(this.currentRoomCode, this.currentRoomToken, this.currentHostToken, asPad ? 'pending' : (this.currentCrc || 'pending'), {
+        controllerOnly: asPad,
+        tvMode,
+      });
+      this.showToast(asPad ? `Reconnecting remote pad to ${this.currentRoomCode}...` : `Rejoining room ${this.currentRoomCode}...`);
       return;
     }
 
@@ -714,12 +773,18 @@ class EmulatorApp {
       this.currentRoomCode = roomParam.toUpperCase();
       this.currentRoomToken = tokenParam;
       this.currentHostToken = '';
-      this.connectToRoom(this.currentRoomCode, tokenParam, '', this.currentCrc || 'pending');
-      this.showToast(`Joining ${roomParam.toUpperCase()} — requesting ROM from peers...`);
+      this.connectToRoom(this.currentRoomCode, tokenParam, '', padParam ? 'pending' : (this.currentCrc || 'pending'), {
+        controllerOnly: padParam,
+      });
+      this.showToast(
+        padParam
+          ? `Connecting phone controller to ${roomParam.toUpperCase()}...`
+          : `Joining ${roomParam.toUpperCase()} — requesting ROM from peers...`,
+      );
     }
   }
 
-  async hostRoom() {
+  async hostRoom({ tvMode = false } = {}) {
     this.pendingInvite = null;
     if (!this.running || !this.currentCrc) {
       await this.launchDemoRom();
@@ -738,7 +803,7 @@ class EmulatorApp {
           fourScore,
           discoverable,
           hostName: this.getPlayerName(),
-          gameName: this.currentRomName,
+          gameName: tvMode ? `${this.currentRomName} [TV]` : this.currentRomName,
           altIps,
         }),
       });
@@ -755,15 +820,20 @@ class EmulatorApp {
       this.currentRoomCode = data.code;
       this.currentRoomToken = data.token;
       this.currentHostToken = data.hostToken || '';
+      this.tvModeHost = tvMode;
       this.updateShareLink();
-      this.connectToRoom(data.code, data.token, this.currentHostToken);
-      this.showToast(`Room ${data.code} ready! Share invite link`);
+      this.connectToRoom(data.code, data.token, this.currentHostToken, '', { tvMode });
+      this.showToast(
+        tvMode
+          ? `TV Screen Room ${data.code} ready! Connect phones via Nearby or PAD LINK`
+          : `Room ${data.code} ready! Share invite link`,
+      );
     } catch (err) {
       this.showToast(`Room error: ${err.message}`);
     }
   }
 
-  async joinFromInput() {
+  async joinFromInput({ asPad = false } = {}) {
     const raw = $('net-invite-input').value.trim();
     if (!raw) {
       this.showToast('Paste an invite link or ROOM:TOKEN first');
@@ -772,17 +842,19 @@ class EmulatorApp {
 
     let room = '';
     let token = '';
+    let urlPad = false;
     try {
       if (raw.includes('http') || raw.includes('?')) {
         const u = new URL(raw, window.location.origin);
         room = (u.searchParams.get('room') || '').toUpperCase();
         token = u.searchParams.get('t') || '';
+        urlPad = u.searchParams.get('pad') === '1';
       } else if (raw.includes(':')) {
         const [r, t] = raw.split(':');
         room = (r || '').trim().toUpperCase();
         token = (t || '').trim();
       } else if (/^[A-Z0-9_-]{3,12}$/i.test(raw)) {
-        await this.sendJoinRequest({ code: raw.toUpperCase(), hostName: raw.toUpperCase() });
+        await this.sendJoinRequest({ code: raw.toUpperCase(), hostName: raw.toUpperCase() }, { asPad });
         return;
       }
     } catch {
@@ -792,35 +864,61 @@ class EmulatorApp {
       this.showToast('Enter Room Code (e.g. N928) or full invite URL');
       return;
     }
+    const controllerOnly = Boolean(asPad || urlPad);
     this.pendingInvite = null;
     this.currentRoomCode = room;
     this.currentRoomToken = token;
     this.currentHostToken = '';
     this.updateShareLink();
-    this.connectToRoom(room, token, '', this.currentCrc || 'pending');
+    this.connectToRoom(room, token, '', controllerOnly ? 'pending' : (this.currentCrc || 'pending'), { controllerOnly });
   }
 
-  connectToRoom(room, token, hostToken = '', crcOverride = '') {
-    const crc = crcOverride || this.currentCrc || 'pending';
+  applyInputDelaySelection() {
+    const val = $('sel-input-delay')?.value ?? 'auto';
+    if (val === 'auto') {
+      this.netplay.autoInputDelay = true;
+      this.netplay.inputDelay = 0;
+    } else {
+      this.netplay.autoInputDelay = false;
+      this.netplay.inputDelay = Number(val) || 0;
+    }
+  }
+
+  connectToRoom(room, token, hostToken = '', crcOverride = '', { controllerOnly = false, tvMode = false } = {}) {
+    const crc = controllerOnly ? 'pending' : (crcOverride || this.currentCrc || 'pending');
     let q = `/ws?room=${encodeURIComponent(room)}&t=${encodeURIComponent(token)}&crc=${encodeURIComponent(crc)}`;
     if (hostToken) {
       q += `&ht=${encodeURIComponent(hostToken)}`;
     }
-    this.netplay.inputDelay = Number($('sel-input-delay').value) || 0;
+    this.applyInputDelaySelection();
+    this.tvModeHost = Boolean(tvMode);
+    if (controllerOnly) {
+      this.enterPhonePadMode(room);
+    } else {
+      this.setPhonePadUi(false);
+    }
     try {
       sessionStorage.setItem('nes-web-room-session', JSON.stringify({
         code: room,
         token,
         hostToken: hostToken || '',
         crc: crc !== 'pending' ? crc : '',
+        controllerOnly: Boolean(controllerOnly),
+        tvMode: Boolean(tvMode),
       }));
     } catch {}
-    this.netplay.connect({ wsUrl: this.getRelayWsUrl(q) });
-    $('net-state').textContent = crc === 'pending' ? 'CONNECTING (P2P ROM)...' : 'CONNECTING...';
+    this.netplay.connect({ wsUrl: this.getRelayWsUrl(q), controllerOnly, tvMode });
+    $('net-state').textContent = controllerOnly
+      ? 'CONNECTING REMOTE PAD...'
+      : crc === 'pending'
+        ? 'CONNECTING (P2P ROM)...'
+        : 'CONNECTING...';
   }
 
   leaveRoom() {
     try { sessionStorage.removeItem('nes-web-room-session'); } catch {}
+    this.tvModeHost = false;
+    this.setPhonePadUi(false);
     this.netplay.disconnect();
     this.currentRoomCode = '';
     this.currentRoomToken = '';
@@ -828,6 +926,57 @@ class EmulatorApp {
     this.pendingJoinRequests = [];
     this.renderIncomingJoinRequests();
     this.syncInputs();
+  }
+
+  setPhonePadUi(enabled) {
+    this.phonePadMode = enabled;
+    document.body.classList.toggle('phone-pad-mode', enabled);
+    $('phone-pad-hud')?.classList.toggle('hidden', !enabled);
+    if (enabled) {
+      $('virtual-pad')?.classList.remove('hidden');
+    } else if (this.padPingTimer) {
+      clearInterval(this.padPingTimer);
+      this.padPingTimer = null;
+    }
+  }
+
+  updatePhonePadPortButtons() {
+    document.querySelectorAll('.pad-port-btn').forEach((btn) => {
+      const active = Number(btn.dataset.port) === this.phonePadPort;
+      btn.classList.toggle('active', active);
+      btn.classList.toggle('btn-gold', active);
+      btn.classList.toggle('btn-secondary', !active);
+    });
+  }
+
+  enterPhonePadMode(roomCode) {
+    this.phonePadPortManual = false;
+    this.setPhonePadUi(true);
+    $('phone-pad-room').textContent = `REMOTE PAD • ROOM ${roomCode}`;
+    $('phone-pad-status').textContent = 'CONNECTING WI-FI P2P...';
+    this.updatePhonePadPortButtons();
+    if (this.padPingTimer) clearInterval(this.padPingTimer);
+    this.padPingTimer = setInterval(() => this.updatePhonePadHudStatus(), 400);
+  }
+
+  updatePhonePadHudStatus() {
+    const el = $('phone-pad-status');
+    if (!el || !this.phonePadMode) return;
+    if (!this.netplay.connected) {
+      el.textContent = 'RECONNECTING...';
+      return;
+    }
+    const modeTag = this.netplay.isLocalWifiP2P()
+      ? 'LOCAL WI-FI P2P'
+      : this.netplay.getTransportLabel() === 'P2P'
+        ? 'DIRECT P2P'
+        : 'CLOUD RELAY';
+    el.textContent = `P${this.phonePadPort + 1} • ${modeTag} • ${this.netplay.rttMs} MS`;
+  }
+
+  exitPhonePadMode() {
+    this.leaveRoom();
+    this.showToast('Disconnected remote pad');
   }
 
   initPlayerName() {
@@ -963,17 +1112,25 @@ class EmulatorApp {
       const btn = document.createElement('button');
       btn.className = 'btn btn-xs btn-gold';
       const isWaiting = this.outboundRequest && this.outboundRequest.room === r.code;
-      btn.textContent = isWaiting ? 'WAITING...' : 'REQUEST';
+      btn.textContent = isWaiting ? 'WAITING...' : 'PLAY';
+      btn.title = 'Join with game screen & stream ROM';
       btn.disabled = Boolean(isWaiting || this.netplay.connected || r.players >= r.maxPlayers);
-      btn.addEventListener('click', () => this.sendJoinRequest(r));
-      acts.appendChild(btn);
+      btn.addEventListener('click', () => this.sendJoinRequest(r, { asPad: false }));
+
+      const padBtn = document.createElement('button');
+      padBtn.className = 'btn btn-xs btn-secondary';
+      padBtn.textContent = isWaiting ? '...' : 'PAD';
+      padBtn.title = 'Use this phone as a wireless controller for the Host screen';
+      padBtn.disabled = Boolean(isWaiting || this.netplay.connected || r.players >= r.maxPlayers);
+      padBtn.addEventListener('click', () => this.sendJoinRequest(r, { asPad: true }));
+      acts.append(btn, padBtn);
 
       item.append(info, acts);
       listEl.appendChild(item);
     }
   }
 
-  async sendJoinRequest(room) {
+  async sendJoinRequest(room, { asPad = false } = {}) {
     if (this.outboundRequest) {
       this.outboundRequest.stopped = true;
       clearTimeout(this.outboundRequest.pollTimer);
@@ -984,8 +1141,8 @@ class EmulatorApp {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           room: room.code,
-          playerName: this.getPlayerName(),
-          crc32: this.currentCrc || '',
+          playerName: asPad ? `${this.getPlayerName()} (Pad)` : this.getPlayerName(),
+          crc32: asPad ? '' : (this.currentCrc || ''),
         }),
       });
       const data = await resp.json();
@@ -996,13 +1153,14 @@ class EmulatorApp {
         room: room.code,
         id: data.id,
         secret: data.secret,
+        asPad: Boolean(asPad),
         stopped: false,
         pollTimer: null,
       };
       this.outboundRequest = req;
       req.pollTimer = setTimeout(() => this.pollOutboundJoinRequest(req), 450);
       this.renderNearbyRooms();
-      this.showToast(`Sent join request to ${room.hostName} (${room.code})`);
+      this.showToast(`Sent ${asPad ? 'Phone Pad ' : ''}join request to ${room.hostName} (${room.code})`);
     } catch (err) {
       this.showToast(`Request failed: ${err.message}`);
     }
@@ -1041,7 +1199,7 @@ class EmulatorApp {
         return;
       }
       if (data.status === 'approved' && data.token) {
-        if (this.currentCrc !== data.crc32) {
+        if (!req.asPad && this.currentCrc !== data.crc32) {
           const stored = await this.storage.getRom(data.crc32);
           if (stored?.bytes) {
             await this.startRom(stored.bytes, stored.name, { saveToVault: false });
@@ -1052,12 +1210,14 @@ class EmulatorApp {
         this.currentRoomToken = data.token;
         this.currentHostToken = '';
         this.updateShareLink();
-        const crcArg = this.currentCrc === data.crc32 ? this.currentCrc : 'pending';
-        this.connectToRoom(data.code, data.token, '', crcArg);
+        const crcArg = req.asPad ? 'pending' : (this.currentCrc === data.crc32 ? this.currentCrc : 'pending');
+        this.connectToRoom(data.code, data.token, '', crcArg, { controllerOnly: Boolean(req.asPad) });
         this.showToast(
-          crcArg === 'pending'
-            ? `Accepted into ${data.code}! Requesting ROM from Host...`
-            : `Accepted into ${data.code}!`,
+          req.asPad
+            ? `Phone Pad connected to ${data.code}!`
+            : crcArg === 'pending'
+              ? `Accepted into ${data.code}! Requesting ROM from Host...`
+              : `Accepted into ${data.code}!`,
         );
       }
     } catch {
@@ -1168,6 +1328,14 @@ class EmulatorApp {
     this.showToast(`Copied invite for ${this.currentRoomCode}!`);
   }
 
+  copyPadInviteLink() {
+    const url = this.getInviteUrl();
+    if (!url) return;
+    const padUrl = `${url}&pad=1`;
+    navigator.clipboard?.writeText(padUrl);
+    this.showToast(`Copied Phone Controller link for ${this.currentRoomCode}!`);
+  }
+
   handleNetStatus(status) {
     const active = status === 'connected' || status === 'fetching_rom' || status === 'synced' || status === 'reconnecting';
     this.nes.setCheatsSuppressed(active);
@@ -1175,7 +1343,14 @@ class EmulatorApp {
     $('net-host-row')?.classList.toggle('hidden', active);
     $('btn-host-room').parentElement?.classList.toggle('hidden', active);
     $('net-share-row').classList.toggle('hidden', !active);
-    $('net-state').textContent = status === 'fetching_rom' ? 'REQUESTING ROM...' : status.toUpperCase();
+    $('net-state').textContent = this.netplay.controllerOnly
+      ? 'REMOTE PAD ACTIVE'
+      : this.netplay.tvMode && status === 'connected'
+        ? 'TV SCREEN READY'
+        : status === 'fetching_rom'
+          ? 'REQUESTING ROM...'
+          : status.toUpperCase();
+    this.updatePhonePadHudStatus();
 
     if (!active) {
       if (status === 'disconnected' && this.netplay.manualDisconnect) {
@@ -1207,9 +1382,24 @@ class EmulatorApp {
 
   handleRoomInfo({ mySlot, playerMask, fourScore, authoritySlot, roomCrc }) {
     const isAuth = mySlot === authoritySlot;
+    if (this.netplay.controllerOnly) {
+      if (!this.phonePadPortManual) {
+        this.phonePadPort = Math.max(0, (mySlot - 1) & 0x03);
+        this.updatePhonePadPortButtons();
+      }
+      $('net-state').textContent = `REMOTE PAD • P${this.phonePadPort + 1}`;
+      $('net-slot').textContent = `PAD ${mySlot}`;
+      this.updatePhonePadHudStatus();
+      this.renderNetPlayers(playerMask, mySlot);
+      return;
+    }
     const waitingRom = !isAuth && roomCrc && this.currentCrc !== roomCrc;
-    $('net-state').textContent = waitingRom ? 'FETCHING ROM P2P...' : `ROOM ${this.currentRoomCode}`;
-    $('net-slot').textContent = `P${mySlot + 1}${isAuth ? ' (HOST)' : ''}`;
+    $('net-state').textContent = this.netplay.tvMode
+      ? `TV SCREEN • ${this.currentRoomCode}`
+      : waitingRom
+        ? 'FETCHING ROM P2P...'
+        : `ROOM ${this.currentRoomCode}`;
+    $('net-slot').textContent = isAuth && this.netplay.tvMode ? 'TV SCREEN' : `P${mySlot + 1}${isAuth ? ' (HOST)' : ''}`;
     $('chk-net-fourscore').checked = fourScore;
     $('chk-fourscore').checked = fourScore;
     $('chk-net-fourscore').disabled = !isAuth;
@@ -1363,15 +1553,18 @@ class EmulatorApp {
 
       const dt = Math.min(50, now - this.lastFrameTime);
       this.lastFrameTime = now;
-      const speedMult = this.netplay.isActive() ? this.netplay.getPaceMultiplier() : (this.turbo ? 2 : 1);
+      const speedMult = (this.netplay.isActive() && !this.netplay.tvMode && !this.netplay.controllerOnly)
+        ? this.netplay.getPaceMultiplier()
+        : (this.turbo ? 2 : 1);
       this.accumulatorMs += dt * speedMult;
 
       let stepped = false;
       let loops = 0;
       while (this.accumulatorMs >= STEP_MS && loops < 4) {
-        if (this.netplay.isActive()) {
+        if (this.netplay.isActive() && !this.netplay.tvMode && !this.netplay.controllerOnly) {
           this.netplay.stepFrame(this.localInputMask);
-        } else {
+        } else if (!this.netplay.controllerOnly) {
+          this.applyCombinedTvMasks();
           this.nes.stepFrame(true);
         }
         const samples = this.nes.consumeAudioSamples();
@@ -1382,9 +1575,20 @@ class EmulatorApp {
       }
 
       if (stepped) {
-        this.drawFrame();
+        if (this.runAhead && !this.turbo && this.nes.cartridge && !this.netplay.needsRoomRom() && !this.netplay.controllerOnly) {
+          const snapLen = this.nes.saveBinaryState(this.runAheadBuf);
+          this.nes.stepFrame(true, false);
+          this.drawFrame();
+          this.nes.loadBinaryState(this.runAheadBuf.subarray(0, snapLen));
+        } else {
+          this.drawFrame();
+        }
         if (this.netplay.connected) {
-          $('net-ping').textContent = `${this.netplay.rttMs} MS • ${this.netplay.getTransportLabel()} • ${this.netplay.rollbackCount} RB`;
+          const effDelay = this.netplay.getEffectiveInputDelay();
+          const trLabel = this.netplay.isLocalWifiP2P() ? 'WI-FI P2P' : this.netplay.getTransportLabel();
+          $('net-ping').textContent = this.netplay.tvMode
+            ? `${this.netplay.rttMs} MS • ${trLabel} • TV PADS`
+            : `${this.netplay.rttMs} MS • ${trLabel} • D${effDelay} • ${this.netplay.rollbackCount} RB`;
         }
         if (this.inspectorOpen) this.updateInspector();
         this.frameCounterForSram++;

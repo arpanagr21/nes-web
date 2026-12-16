@@ -1,7 +1,7 @@
 class NesAudioProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.bufferSize = 16384;
+    this.bufferSize = 4096;
     this.ring = new Float32Array(this.bufferSize);
     this.readIdx = 0;
     this.writeIdx = 0;

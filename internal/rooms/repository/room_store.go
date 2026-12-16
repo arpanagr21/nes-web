@@ -44,6 +44,7 @@ const (
 	MsgRomReq     byte = 0x0E
 	MsgRomMeta    byte = 0x0F
 	MsgRomChunk   byte = 0x10
+	MsgPadInput   byte = 0x11
 )
 
 const (
@@ -794,6 +795,18 @@ func (c *Client) handleMessage(msg []byte) {
 			out := make([]byte, len(msg))
 			copy(out, msg)
 			target.enqueue(out)
+		}
+
+	case MsgPadInput:
+		// [0x11][(targetPort<<2)|senderSlot][mask] -> ultra-light Phone-as-Controller input to authority
+		if len(msg) != 3 {
+			return
+		}
+		c.room.mu.Lock()
+		auth := c.room.players[c.room.AuthoritySlot]
+		c.room.mu.Unlock()
+		if auth != nil && auth != c {
+			auth.enqueue([]byte{MsgPadInput, (msg[1] & 0x0c) | byte(c.slot&0x03), msg[2]})
 		}
 	}
 }

@@ -120,13 +120,13 @@ export class NES {
     return cpuCycles;
   }
 
-  stepFrame(renderOutput = true) {
+  stepFrame(renderOutput = true, emitAudio = renderOutput) {
     if (!this.cartridge) return 0;
     this.applyRamCheats();
     const prevRender = this.ppu.renderEnabled;
     const prevAudio = this.apu.audioEnabled;
     this.ppu.renderEnabled = renderOutput;
-    this.apu.audioEnabled = renderOutput;
+    this.apu.audioEnabled = emitAudio;
     this.ppu.frameComplete = false;
     let totalCpuCycles = 0;
     // Safety cap (~45,000 cycles per frame; NTSC is ~29,780)
