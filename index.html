@@ -150,7 +150,7 @@
             <button class="tab active" data-tab="saves">SAVES</button>
             <button class="tab" data-tab="library">ROMS</button>
             <button class="tab" data-tab="cheats">CHEATS</button>
-            <button class="tab" data-tab="online">ONLINE</button>
+            <button class="tab" data-tab="online">ONLINE<span class="tab-badge hidden" id="online-req-badge">0</span></button>
             <button class="tab" data-tab="controls">CONFIG</button>
           </div>
 
@@ -256,6 +256,13 @@
             </div>
 
             <div class="net-box">
+              <div class="net-name-row">
+                <input type="text" id="net-player-name" maxlength="20" placeholder="Your name (e.g. Arpan)" />
+                <label class="toggle-row net-vis-toggle" title="Let players on your same Wi-Fi/network discover & request to join">
+                  <input type="checkbox" id="chk-net-discoverable" checked />
+                  <span>DISCOVERABLE</span>
+                </label>
+              </div>
               <div class="net-host-row">
                 <input type="text" id="net-custom-code" maxlength="12" placeholder="Room name (optional, e.g. MOJ1)" />
                 <button class="btn btn-primary btn-sm" id="btn-host-room">HOST ROOM</button>
@@ -271,6 +278,24 @@
                 <input type="text" id="net-invite-input" placeholder="Paste invite link or ROOM:TOKEN" />
                 <button class="btn btn-secondary btn-sm" id="btn-join-room">JOIN</button>
               </div>
+            </div>
+
+            <div class="net-requests-box hidden" id="net-requests-box">
+              <div class="nearby-head">
+                <h4>JOIN REQUESTS</h4>
+              </div>
+              <div class="net-requests-list" id="net-requests-list"></div>
+            </div>
+
+            <div class="nearby-box" id="nearby-box">
+              <div class="nearby-head">
+                <div>
+                  <h4>SAME-NETWORK ROOMS</h4>
+                  <p class="muted" id="nearby-scope-text">AUTO-DETECTS PLAYERS ON YOUR WI-FI / LAN</p>
+                </div>
+                <button class="btn btn-sm btn-secondary" id="btn-scan-nearby">SCAN</button>
+              </div>
+              <div class="nearby-rooms-list" id="nearby-rooms-list"></div>
             </div>
 
             <div class="net-status-box" id="net-status-box">

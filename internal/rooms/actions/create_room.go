@@ -8,16 +8,18 @@ import (
 
 	"github.com/arpanagr21/nes-web/internal/rooms/dto"
 	"github.com/arpanagr21/nes-web/internal/rooms/repository"
+	"github.com/arpanagr21/nes-web/pkg/ratelimit"
 	"github.com/arpanagr21/nes-web/pkg/response"
 )
 
 // CreateRoomAction allocates a new 4-player netplay room with a random code and 128-bit secret token.
 type CreateRoomAction struct {
-	store *repository.RoomStore
+	store      *repository.RoomStore
+	trustProxy bool
 }
 
-func NewCreateRoomAction(store *repository.RoomStore) *CreateRoomAction {
-	return &CreateRoomAction{store: store}
+func NewCreateRoomAction(store *repository.RoomStore, trustProxy bool) *CreateRoomAction {
+	return &CreateRoomAction{store: store, trustProxy: trustProxy}
 }
 
 func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dto.CreateRoomResponse, error) {
@@ -29,7 +31,19 @@ func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dt
 	if customCode != "" && !isValidRoomCode(customCode) {
 		return nil, response.BadRequest("INVALID_ROOM_CODE", "Room name must be 3-12 letters, digits, - or _")
 	}
-	room, err := a.store.Create(crc, customCode, in.FourScore)
+	discoverable := true
+	if in.Discoverable != nil {
+		discoverable = *in.Discoverable
+	}
+	room, err := a.store.CreateWithNetwork(
+		crc,
+		customCode,
+		in.FourScore,
+		in.NetworkKey,
+		in.HostName,
+		in.GameName,
+		discoverable,
+	)
 	if err != nil {
 		if errors.Is(err, repository.ErrRoomLimit) {
 			return nil, response.ServiceUnavailable("ROOM_LIMIT", "Server room limit reached")
@@ -40,11 +54,12 @@ func (a *CreateRoomAction) Run(_ context.Context, in dto.CreateRoomRequest) (*dt
 		return nil, err
 	}
 	return &dto.CreateRoomResponse{
-		Code:       room.Code,
-		Token:      room.Token,
-		HostToken:  room.HostToken,
-		Crc32:      room.Crc32,
-		MaxPlayers: repository.MaxPlayersPerRoom,
+		Code:         room.Code,
+		Token:        room.Token,
+		HostToken:    room.HostToken,
+		Crc32:        room.Crc32,
+		MaxPlayers:   repository.MaxPlayersPerRoom,
+		Discoverable: room.Discoverable,
 	}, nil
 }
 
@@ -55,9 +70,10 @@ func (a *CreateRoomAction) Handler() http.HandlerFunc {
 			return
 		}
 		var in dto.CreateRoomRequest
-		if !response.BindJSON(w, r, &in, 512) {
+		if !response.BindJSON(w, r, &in, 1024) {
 			return
 		}
+		in.NetworkKey = repository.NetworkKey(ratelimit.ExtractClientIP(r, a.trustProxy))
 		out, err := a.Run(r.Context(), in)
 		response.Respond(w, r, out, err)
 	}

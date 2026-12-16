@@ -5,6 +5,7 @@ import (
 	"embed"
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -29,6 +30,7 @@ func main() {
 
 func run() error {
 	doInstall := flag.Bool("install", false, "install or upgrade as a hardened systemd service on Linux (requires sudo)")
+	lanMode := flag.Bool("lan", false, "bind 0.0.0.0 and print local Wi-Fi URLs for offline LAN play")
 	svcName := flag.String("name", "nes-web", "with --install: systemd service and system user name")
 	svcDir := flag.String("dir", "", "with --install: install directory (default /opt/<name>)")
 	flag.Parse()
@@ -47,7 +49,11 @@ func run() error {
 	}
 	bindAddr := strings.TrimSpace(os.Getenv("BIND_ADDR"))
 	if bindAddr == "" {
-		bindAddr = "127.0.0.1"
+		if *lanMode {
+			bindAddr = "0.0.0.0"
+		} else {
+			bindAddr = "127.0.0.1"
+		}
 	}
 
 	trustProxy := strings.EqualFold(os.Getenv("TRUST_PROXY"), "true") || os.Getenv("TRUST_PROXY") == "1"
@@ -75,6 +81,11 @@ func run() error {
 
 	go func() {
 		slog.Info("nes-web listening", "addr", "http://"+srv.Addr)
+		if *lanMode || bindAddr == "0.0.0.0" {
+			for _, u := range lanURLs(port) {
+				slog.Info("LAN Wi-Fi URL (share with devices on same network)", "url", u)
+			}
+		}
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("server listen failed", "err", err)
 			os.Exit(1)
@@ -85,4 +96,22 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+func lanURLs(port string) []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var urls []string
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() {
+			continue
+		}
+		if v4 := ipNet.IP.To4(); v4 != nil {
+			urls = append(urls, "http://"+v4.String()+":"+port)
+		}
+	}
+	return urls
 }

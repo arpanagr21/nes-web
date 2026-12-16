@@ -141,22 +141,31 @@ class EmulatorApp {
         this.audio.clear();
         this.showToast('Host reset console');
       },
+      onJoinRequest: (req) => this.handleIncomingJoinRequest(req),
     });
     this.currentRoomCode = '';
     this.currentRoomToken = '';
     this.currentHostToken = '';
     this.pendingInvite = null;
+    this.pendingJoinRequests = [];
+    this.outboundRequest = null;
+    this.nearbyRooms = [];
+    this.lastNearbyScope = 'wan';
+    this.nearbyTimer = null;
     this.cheats = [];
     this.ramPrevSnapshot = null;
     this.ramCandidates = null;
 
     this.bindUI();
+    this.initPlayerName();
     this.checkInviteInUrl();
     this.autoShowTouchPad();
     this.refreshStorageUI();
     this.renderSaveSlots([]);
     this.renderCheats();
     this.renderRamScan();
+    this.renderIncomingJoinRequests();
+    this.renderNearbyRooms('wan');
   }
 
   autoShowTouchPad() {
@@ -198,8 +207,18 @@ class EmulatorApp {
         document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
         tab.classList.add('active');
         $(`tab-${tab.dataset.tab}`).classList.add('active');
+        if (tab.dataset.tab === 'online') {
+          this.startNearbyAutoScan();
+        } else {
+          this.stopNearbyAutoScan();
+        }
       });
     });
+
+    $('net-player-name').addEventListener('input', (e) => {
+      try { localStorage.setItem('nes-web-player-name', e.target.value); } catch {}
+    });
+    $('btn-scan-nearby').addEventListener('click', () => this.scanNearbyRooms());
 
     // Boot / File upload
     $('btn-play-demo').addEventListener('click', () => this.launchDemoRom());
@@ -580,10 +599,18 @@ class EmulatorApp {
     try {
       const fourScore = $('chk-net-fourscore').checked;
       const customCode = $('net-custom-code').value.trim();
+      const discoverable = $('chk-net-discoverable').checked;
       const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ crc32: this.currentCrc, code: customCode, fourScore }),
+        body: JSON.stringify({
+          crc32: this.currentCrc,
+          code: customCode,
+          fourScore,
+          discoverable,
+          hostName: this.getPlayerName(),
+          gameName: this.currentRomName,
+        }),
       });
       if (!resp.ok) {
         const text = await resp.text();
@@ -658,7 +685,269 @@ class EmulatorApp {
     this.currentRoomCode = '';
     this.currentRoomToken = '';
     this.currentHostToken = '';
+    this.pendingJoinRequests = [];
+    this.renderIncomingJoinRequests();
     this.syncInputs();
+  }
+
+  initPlayerName() {
+    const el = $('net-player-name');
+    if (!el) return;
+    let saved = '';
+    try { saved = localStorage.getItem('nes-web-player-name') || ''; } catch {}
+    if (!saved) {
+      const ua = navigator.userAgent || '';
+      if (/Android/i.test(ua)) saved = 'Android';
+      else if (/iPhone|iPad/i.test(ua)) saved = 'iPhone';
+      else if (/Macintosh/i.test(ua)) saved = 'Mac';
+      else saved = 'Player';
+    }
+    el.value = saved;
+  }
+
+  getPlayerName() {
+    return ($('net-player-name')?.value || '').trim() || 'Player';
+  }
+
+  startNearbyAutoScan() {
+    this.scanNearbyRooms();
+    this.stopNearbyAutoScan();
+    this.nearbyTimer = setInterval(() => {
+      if (!this.netplay.connected) this.scanNearbyRooms();
+    }, 4000);
+  }
+
+  stopNearbyAutoScan() {
+    if (this.nearbyTimer) {
+      clearInterval(this.nearbyTimer);
+      this.nearbyTimer = null;
+    }
+  }
+
+  async scanNearbyRooms() {
+    try {
+      const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/nearby`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      this.nearbyRooms = Array.isArray(data.rooms) ? data.rooms : [];
+      this.lastNearbyScope = data.networkScope || 'wan';
+      this.renderNearbyRooms(this.lastNearbyScope);
+    } catch {}
+  }
+
+  renderNearbyRooms(scope = this.lastNearbyScope) {
+    const scopeEl = $('nearby-scope-text');
+    const listEl = $('nearby-rooms-list');
+    if (!listEl) return;
+
+    if (scopeEl) {
+      scopeEl.textContent = scope === 'lan'
+        ? 'LOCAL LAN DETECTED — ZERO-INTERNET WI-FI READY'
+        : 'SHOWING ROOMS SHARING YOUR WI-FI / PUBLIC IP';
+    }
+
+    const visible = this.nearbyRooms.filter((r) => r.code !== this.currentRoomCode);
+    listEl.innerHTML = '';
+    if (visible.length === 0) {
+      listEl.innerHTML = '<p class="muted">NO ACTIVE ROOMS FOUND ON YOUR NETWORK YET.</p>';
+      return;
+    }
+
+    for (const r of visible) {
+      const item = document.createElement('div');
+      item.className = 'nearby-room-item';
+
+      const info = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'nearby-room-title';
+      title.textContent = `${r.code} • ${r.gameName}`;
+
+      const meta = document.createElement('div');
+      meta.className = 'nearby-room-meta';
+      const crcMatch = this.currentCrc && this.currentCrc === r.crc32;
+      const romTag = crcMatch ? 'ROM MATCH' : `ROM #${r.crc32}`;
+      meta.textContent = `HOST: ${r.hostName} • ${r.players}/${r.maxPlayers} • ${romTag}`;
+      info.append(title, meta);
+
+      const acts = document.createElement('div');
+      acts.className = 'nearby-actions';
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-xs btn-gold';
+      const isWaiting = this.outboundRequest && this.outboundRequest.room === r.code;
+      btn.textContent = isWaiting ? 'WAITING...' : 'REQUEST';
+      btn.disabled = Boolean(isWaiting || this.netplay.connected || r.players >= r.maxPlayers);
+      btn.addEventListener('click', () => this.sendJoinRequest(r));
+      acts.appendChild(btn);
+
+      item.append(info, acts);
+      listEl.appendChild(item);
+    }
+  }
+
+  async sendJoinRequest(room) {
+    if (this.outboundRequest?.pollTimer) {
+      clearInterval(this.outboundRequest.pollTimer);
+    }
+    try {
+      const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room: room.code,
+          playerName: this.getPlayerName(),
+          crc32: this.currentCrc || '',
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error?.message || `HTTP ${resp.status}`);
+      }
+      this.outboundRequest = {
+        room: room.code,
+        id: data.id,
+        secret: data.secret,
+        pollTimer: setInterval(() => this.pollOutboundJoinRequest(), 700),
+      };
+      this.renderNearbyRooms();
+      this.showToast(`Sent join request to ${room.hostName} (${room.code})`);
+    } catch (err) {
+      this.showToast(`Request failed: ${err.message}`);
+    }
+  }
+
+  async pollOutboundJoinRequest() {
+    const req = this.outboundRequest;
+    if (!req) return;
+    try {
+      const q = `room=${encodeURIComponent(req.room)}&id=${encodeURIComponent(req.id)}&s=${encodeURIComponent(req.secret)}`;
+      const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/request/status?${q}`);
+      if (!resp.ok) {
+        clearInterval(req.pollTimer);
+        this.outboundRequest = null;
+        this.renderNearbyRooms();
+        return;
+      }
+      const data = await resp.json();
+      if (data.status === 'pending') return;
+
+      clearInterval(req.pollTimer);
+      this.outboundRequest = null;
+      this.renderNearbyRooms();
+
+      if (data.status === 'denied') {
+        this.showToast('Host declined your join request');
+        return;
+      }
+      if (data.status === 'expired') {
+        this.showToast('Join request timed out');
+        return;
+      }
+      if (data.status === 'approved' && data.token) {
+        this.showToast(`Accepted into ${data.code}!`);
+        if (this.currentCrc !== data.crc32) {
+          const stored = await this.storage.getRom(data.crc32);
+          if (stored?.bytes) {
+            await this.startRom(stored.bytes, stored.name, { saveToVault: false });
+          } else if (!this.currentCrc) {
+            await this.launchDemoRom();
+          }
+        }
+        if (this.currentCrc === data.crc32) {
+          this.currentRoomCode = data.code;
+          this.currentRoomToken = data.token;
+          this.currentHostToken = '';
+          this.updateShareLink();
+          this.connectToRoom(data.code, data.token, '');
+        } else {
+          this.pendingInvite = { room: data.code, token: data.token };
+          $('net-invite-input').value = `${data.code}:${data.token}`;
+          this.showToast(`Accepted! Load matching ROM #${data.crc32} to start`);
+        }
+      }
+    } catch {}
+  }
+
+  handleIncomingJoinRequest(req) {
+    if (!req || !req.id || this.netplay.mySlot !== this.netplay.authoritySlot) return;
+    if (this.pendingJoinRequests.some((r) => r.id === req.id)) return;
+    const item = { ...req, expiresAt: Date.now() + 30000 };
+    this.pendingJoinRequests.push(item);
+    this.renderIncomingJoinRequests();
+    this.showToast(`${req.playerName} wants to join ${this.currentRoomCode}!`);
+  }
+
+  async respondJoinRequest(reqId, accept) {
+    try {
+      const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/respond`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room: this.currentRoomCode,
+          id: reqId,
+          hostToken: this.currentHostToken,
+          accept,
+        }),
+      });
+      this.pendingJoinRequests = this.pendingJoinRequests.filter((r) => r.id !== reqId);
+      this.renderIncomingJoinRequests();
+      if (resp.ok) {
+        this.showToast(accept ? 'Player accepted!' : 'Request denied');
+      }
+    } catch (err) {
+      this.showToast(err.message);
+    }
+  }
+
+  renderIncomingJoinRequests() {
+    const now = Date.now();
+    this.pendingJoinRequests = this.pendingJoinRequests.filter((r) => r.expiresAt > now);
+    const box = $('net-requests-box');
+    const list = $('net-requests-list');
+    const badge = $('online-req-badge');
+    if (!box || !list) return;
+
+    const count = this.pendingJoinRequests.length;
+    if (badge) {
+      badge.textContent = String(count);
+      badge.classList.toggle('hidden', count === 0);
+    }
+    box.classList.toggle('hidden', count === 0);
+    list.innerHTML = '';
+
+    for (const r of this.pendingJoinRequests) {
+      const row = document.createElement('div');
+      row.className = 'net-req-item';
+
+      const info = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'nearby-room-title';
+      title.textContent = `${r.playerName} wants to join`;
+      const meta = document.createElement('div');
+      meta.className = 'nearby-room-meta';
+      meta.textContent = !r.crc32
+        ? 'No ROM loaded yet'
+        : r.crc32 === this.currentCrc
+          ? 'ROM MATCH'
+          : `DIFF ROM #${r.crc32}`;
+      info.append(title, meta);
+
+      const acts = document.createElement('div');
+      acts.className = 'nearby-actions';
+
+      const acceptBtn = document.createElement('button');
+      acceptBtn.className = 'btn btn-xs btn-gold';
+      acceptBtn.textContent = 'ACCEPT';
+      acceptBtn.addEventListener('click', () => this.respondJoinRequest(r.id, true));
+
+      const denyBtn = document.createElement('button');
+      denyBtn.className = 'btn btn-xs btn-danger';
+      denyBtn.textContent = 'DENY';
+      denyBtn.addEventListener('click', () => this.respondJoinRequest(r.id, false));
+
+      acts.append(acceptBtn, denyBtn);
+      row.append(info, acts);
+      list.appendChild(row);
+    }
   }
 
   getInviteUrl() {

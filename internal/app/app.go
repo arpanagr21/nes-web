@@ -25,10 +25,11 @@ type App struct {
 
 func New(cfg Config) *App {
 	store := repository.NewRoomStore()
-	roomsActions := registry.NewRoomsActions(store, cfg.AllowedOrigins)
+	roomsActions := registry.NewRoomsActions(store, cfg.AllowedOrigins, cfg.TrustProxy)
 
-	createLimiter := ratelimit.NewIPRateLimiter(5.0/60.0, 5, 10000)
+	createLimiter := ratelimit.NewIPRateLimiter(12.0/60.0, 10, 10000)
 	wsLimiter := ratelimit.NewIPRateLimiter(20.0/60.0, 12, 10000)
+	nearbyLimiter := ratelimit.NewIPRateLimiter(3.0, 20, 10000)
 
 	createLimit := func(next http.HandlerFunc) http.HandlerFunc {
 		return createLimiter.Middleware(cfg.TrustProxy, next)
@@ -36,9 +37,12 @@ func New(cfg Config) *App {
 	wsLimit := func(next http.HandlerFunc) http.HandlerFunc {
 		return wsLimiter.Middleware(cfg.TrustProxy, next)
 	}
+	nearbyLimit := func(next http.HandlerFunc) http.HandlerFunc {
+		return nearbyLimiter.Middleware(cfg.TrustProxy, next)
+	}
 
 	mux := http.NewServeMux()
-	routes.RegisterRoomsRoutes(mux, roomsActions, createLimit, wsLimit)
+	routes.RegisterRoomsRoutes(mux, roomsActions, createLimit, wsLimit, nearbyLimit)
 	if cfg.Assets != nil {
 		mux.Handle("/", web.NewEmbeddedServer(cfg.Assets))
 	}

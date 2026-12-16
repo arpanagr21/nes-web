@@ -257,3 +257,111 @@ func TestMsgSignalAnd10ByteInputRelay(t *testing.T) {
 		t.Fatalf("expected 10B MsgInput from slot 0, got %v", gotIn)
 	}
 }
+
+func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
+	if repository.NetworkKey("192.168.1.42") != "lan" || repository.NetworkKey("127.0.0.1") != "lan" {
+		t.Fatal("expected private/loopback IPs to normalize to lan scope")
+	}
+	if repository.NetworkKey("2401:4900:1c2a:9100::10") != repository.NetworkKey("2401:4900:1c2a:9100::99") {
+		t.Fatal("expected IPv6 devices on same /64 prefix to share network key")
+	}
+
+	application := app.New(app.Config{})
+	srv := httptest.NewServer(application.Handler)
+	defer srv.Close()
+
+	// 1. Host creates discoverable room via HTTP (same loopback -> "lan")
+	createResp, err := http.Post(
+		srv.URL+"/api/rooms",
+		"application/json",
+		bytes.NewBufferString(`{"crc32":"cafe1234","code":"LAN1","hostName":"ArpanMac","gameName":"Mario"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer createResp.Body.Close()
+	var created dto.CreateRoomResponse
+	_ = json.NewDecoder(createResp.Body).Decode(&created)
+	if !created.Discoverable {
+		t.Fatal("expected created room to be discoverable on network")
+	}
+
+	// Host connects to WS so it appears active and receives MsgJoinReq
+	wsURL := srv.URL + "/ws?room=" + created.Code + "&t=" + created.Token + "&crc=cafe1234&ht=" + created.HostToken + "&pk=hostkeylan111"
+	c1, br1 := dialTestWS(t, wsURL)
+	defer c1.Close()
+	_ = readServerBinary(t, br1)
+
+	// 2. Guest on same network scans GET /api/rooms/nearby
+	nearResp, err := http.Get(srv.URL + "/api/rooms/nearby")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nearResp.Body.Close()
+	var near dto.NearbyRoomsResponse
+	_ = json.NewDecoder(nearResp.Body).Decode(&near)
+	if near.NetworkScope != "lan" || len(near.Rooms) != 1 || near.Rooms[0].Code != "LAN1" {
+		t.Fatalf("unexpected nearby response: %+v", near)
+	}
+
+	// Verify another public WAN IP does NOT see the room
+	wanResp, err := application.Rooms.Nearby.Run(context.Background(), "203.0.113.55")
+	if err != nil || len(wanResp.Rooms) != 0 {
+		t.Fatalf("expected 0 rooms for different network, got %+v", wanResp)
+	}
+
+	// 3. Guest sends join request -> Host receives MsgJoinReq immediately over WS
+	reqResp, err := http.Post(
+		srv.URL+"/api/rooms/request",
+		"application/json",
+		bytes.NewBufferString(`{"room":"LAN1","playerName":"PhoneGuest","crc32":"cafe1234"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reqResp.Body.Close()
+	var reqOut dto.RequestJoinResponse
+	_ = json.NewDecoder(reqResp.Body).Decode(&reqOut)
+
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	noticePkt := readServerBinary(t, br1)
+	if noticePkt[0] != repository.MsgJoinReq {
+		t.Fatalf("expected MsgJoinReq (0x0d), got %x", noticePkt[0])
+	}
+	var notice dto.JoinRequestNotice
+	_ = json.Unmarshal(noticePkt[1:], &notice)
+	if notice.ID != reqOut.ID || notice.PlayerName != "PhoneGuest" {
+		t.Fatalf("unexpected join notice: %+v", notice)
+	}
+
+	// Wrong secret cannot poll status
+	badStatResp, _ := http.Get(srv.URL + "/api/rooms/request/status?room=LAN1&id=" + reqOut.ID + "&s=wrongsecret")
+	_ = badStatResp.Body.Close()
+	if badStatResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for bad secret, got %d", badStatResp.StatusCode)
+	}
+
+	// 4. Host accepts request -> Guest status returns approved + valid room token
+	respBody, _ := json.Marshal(dto.RespondJoinRequest{
+		Room:      "LAN1",
+		ID:        reqOut.ID,
+		HostToken: created.HostToken,
+		Accept:    true,
+	})
+	actResp, err := http.Post(srv.URL+"/api/rooms/respond", "application/json", bytes.NewReader(respBody))
+	if err != nil || actResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected respond 200, err=%v resp=%v", err, actResp)
+	}
+	_ = actResp.Body.Close()
+
+	okStatResp, err := http.Get(srv.URL + "/api/rooms/request/status?room=LAN1&id=" + reqOut.ID + "&s=" + reqOut.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer okStatResp.Body.Close()
+	var stat dto.JoinStatusResponse
+	_ = json.NewDecoder(okStatResp.Body).Decode(&stat)
+	if stat.Status != "approved" || stat.Token != created.Token {
+		t.Fatalf("expected approved with token, got %+v", stat)
+	}
+}

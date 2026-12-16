@@ -13,6 +13,7 @@ export const NET_MSG = {
   CHECKPOINT: 0x0a,
   SIGNAL: 0x0b,
   P2P_INPUT: 0x0c,
+  JOIN_REQ: 0x0d,
 };
 
 const RING_SIZE = 64;
@@ -74,6 +75,7 @@ export class NetplayClient {
     this.onRoomInfo = callbacks.onRoomInfo || (() => {});
     this.onError = callbacks.onError || (() => {});
     this.onReset = callbacks.onReset || (() => {});
+    this.onJoinRequest = callbacks.onJoinRequest || (() => {});
 
     this.ws = null;
     this.wsUrl = '';
@@ -514,6 +516,14 @@ export class NetplayClient {
         this.nes.reset(false);
         this.resetSyncState(0);
         this.onReset();
+        break;
+      }
+      case NET_MSG.JOIN_REQ: {
+        if (!this.textDecoder || pkt.length < 3) return;
+        try {
+          const req = JSON.parse(this.textDecoder.decode(pkt.subarray(1)));
+          this.onJoinRequest(req);
+        } catch {}
         break;
       }
     }

@@ -4,12 +4,15 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/arpanagr21/nes-web/internal/rooms/dto"
 	"github.com/arpanagr21/nes-web/pkg/ws"
 )
 
@@ -37,17 +40,37 @@ const (
 	MsgResyncReq  byte = 0x09
 	MsgCheckpoint byte = 0x0A
 	MsgSignal     byte = 0x0B
+	MsgJoinReq    byte = 0x0D
 )
 
-const codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+const (
+	codeAlphabet           = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	MaxJoinRequestsPerRoom = 8
+	JoinRequestTTL         = 30 * time.Second
+)
 
 var (
-	ErrRoomLimit    = errors.New("server room limit reached")
-	ErrRoomTaken    = errors.New("room code already in use")
-	ErrRoomNotFound = errors.New("room not found")
-	ErrBadToken     = errors.New("invalid room token")
-	ErrCrcMismatch  = errors.New("rom crc32 mismatch")
+	ErrRoomLimit       = errors.New("server room limit reached")
+	ErrRoomTaken       = errors.New("room code already in use")
+	ErrRoomNotFound    = errors.New("room not found")
+	ErrBadToken        = errors.New("invalid room token")
+	ErrBadHostToken    = errors.New("invalid host token")
+	ErrCrcMismatch     = errors.New("rom crc32 mismatch")
+	ErrRoomFull        = errors.New("room is full")
+	ErrWrongNetwork    = errors.New("room is not on your network")
+	ErrJoinReqNotFound = errors.New("join request not found")
+	ErrJoinReqLimit    = errors.New("too many pending join requests")
 )
+
+type JoinRequest struct {
+	ID         string
+	Secret     string
+	PlayerName string
+	Crc32      string
+	Status     string // "pending" | "approved" | "denied"
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+}
 
 type Client struct {
 	store     *RoomStore
@@ -84,6 +107,10 @@ type Room struct {
 	HostToken     string
 	Crc32         string
 	FourScore     bool
+	NetworkKey    string
+	HostName      string
+	GameName      string
+	Discoverable  bool
 	CreatedAt     time.Time
 	LastActiveAt  time.Time
 	AuthoritySlot int
@@ -91,6 +118,7 @@ type Room struct {
 	reservedKeys  [MaxPlayersPerRoom]string
 	reservedUntil [MaxPlayersPerRoom]time.Time
 	checkpoint    []byte
+	joinRequests  map[string]*JoinRequest
 }
 
 func (r *Room) playerMaskLocked() byte {
@@ -149,6 +177,10 @@ func (s *RoomStore) Count() int {
 }
 
 func (s *RoomStore) Create(crc string, customCode string, fourScore bool) (*Room, error) {
+	return s.CreateWithNetwork(crc, customCode, fourScore, "", "", "", false)
+}
+
+func (s *RoomStore) CreateWithNetwork(crc, customCode string, fourScore bool, networkKey, hostName, gameName string, discoverable bool) (*Room, error) {
 	token, err := randomTokenHex(16)
 	if err != nil {
 		return nil, err
@@ -193,11 +225,211 @@ func (s *RoomStore) Create(crc string, customCode string, fourScore bool) (*Room
 		HostToken:    hostToken,
 		Crc32:        crc,
 		FourScore:    fourScore,
+		NetworkKey:   networkKey,
+		HostName:     sanitizeLabel(hostName, "Player 1", 24),
+		GameName:     sanitizeLabel(gameName, "NES ROM", 36),
+		Discoverable: discoverable && networkKey != "",
 		CreatedAt:    now,
 		LastActiveAt: now,
+		joinRequests: make(map[string]*JoinRequest),
 	}
 	s.rooms[code] = room
 	return room, nil
+}
+
+// NetworkKey maps same-WiFi / local-LAN peers to "lan", or groups public WAN peers by IPv4 or IPv6 /64.
+func NetworkKey(ipStr string) string {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return ""
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return "lan"
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String()
+}
+
+func (s *RoomStore) ListNearby(networkKey string) []dto.NearbyRoomItem {
+	if networkKey == "" {
+		return []dto.NearbyRoomItem{}
+	}
+	s.mu.RLock()
+	candidates := make([]*Room, 0, len(s.rooms))
+	for _, r := range s.rooms {
+		candidates = append(candidates, r)
+	}
+	s.mu.RUnlock()
+
+	out := make([]dto.NearbyRoomItem, 0)
+	for _, r := range candidates {
+		r.mu.Lock()
+		if r.Discoverable && r.NetworkKey == networkKey {
+			count := 0
+			for i := 0; i < MaxPlayersPerRoom; i++ {
+				if r.players[i] != nil {
+					count++
+				}
+			}
+			if count > 0 {
+				out = append(out, dto.NearbyRoomItem{
+					Code:       r.Code,
+					HostName:   r.HostName,
+					GameName:   r.GameName,
+					Crc32:      r.Crc32,
+					Players:    count,
+					MaxPlayers: MaxPlayersPerRoom,
+					FourScore:  r.FourScore,
+				})
+			}
+		}
+		r.mu.Unlock()
+	}
+	return out
+}
+
+func (s *RoomStore) RequestJoin(code, playerName, crc, networkKey string) (*JoinRequest, error) {
+	s.mu.RLock()
+	room, exists := s.rooms[strings.ToUpper(strings.TrimSpace(code))]
+	s.mu.RUnlock()
+	if !exists {
+		return nil, ErrRoomNotFound
+	}
+
+	reqID, err := randomTokenHex(6)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := randomTokenHex(16)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	cleanName := sanitizeLabel(playerName, "Guest", 24)
+	cleanCrc := strings.ToLower(strings.TrimSpace(crc))
+
+	room.mu.Lock()
+	if !room.Discoverable || room.NetworkKey == "" || room.NetworkKey != networkKey {
+		room.mu.Unlock()
+		return nil, ErrWrongNetwork
+	}
+	count := 0
+	for i := 0; i < MaxPlayersPerRoom; i++ {
+		if room.players[i] != nil {
+			count++
+		}
+	}
+	if count >= MaxPlayersPerRoom {
+		room.mu.Unlock()
+		return nil, ErrRoomFull
+	}
+	if room.joinRequests == nil {
+		room.joinRequests = make(map[string]*JoinRequest)
+	}
+	pendingCount := 0
+	for k, existing := range room.joinRequests {
+		if now.After(existing.ExpiresAt) {
+			delete(room.joinRequests, k)
+			continue
+		}
+		if existing.Status == "pending" {
+			pendingCount++
+		}
+	}
+	if pendingCount >= MaxJoinRequestsPerRoom {
+		room.mu.Unlock()
+		return nil, ErrJoinReqLimit
+	}
+
+	req := &JoinRequest{
+		ID:         reqID,
+		Secret:     secret,
+		PlayerName: cleanName,
+		Crc32:      cleanCrc,
+		Status:     "pending",
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(JoinRequestTTL),
+	}
+	room.joinRequests[reqID] = req
+	auth := room.players[room.AuthoritySlot]
+	room.mu.Unlock()
+
+	if auth != nil {
+		payload, err := json.Marshal(dto.JoinRequestNotice{
+			ID:         req.ID,
+			PlayerName: req.PlayerName,
+			Crc32:      req.Crc32,
+		})
+		if err == nil {
+			pkt := make([]byte, 1+len(payload))
+			pkt[0] = MsgJoinReq
+			copy(pkt[1:], payload)
+			auth.enqueue(pkt)
+		}
+	}
+	return req, nil
+}
+
+func (s *RoomStore) RespondJoin(code, reqID, hostToken string, accept bool) error {
+	s.mu.RLock()
+	room, exists := s.rooms[strings.ToUpper(strings.TrimSpace(code))]
+	s.mu.RUnlock()
+	if !exists {
+		return ErrRoomNotFound
+	}
+	if subtle.ConstantTimeCompare([]byte(hostToken), []byte(room.HostToken)) != 1 {
+		return ErrBadHostToken
+	}
+
+	now := time.Now()
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	req, ok := room.joinRequests[strings.TrimSpace(reqID)]
+	if !ok || now.After(req.ExpiresAt) {
+		delete(room.joinRequests, reqID)
+		return ErrJoinReqNotFound
+	}
+	if accept {
+		req.Status = "approved"
+	} else {
+		req.Status = "denied"
+	}
+	return nil
+}
+
+func (s *RoomStore) CheckJoinStatus(code, reqID, secret string) (*dto.JoinStatusResponse, error) {
+	s.mu.RLock()
+	room, exists := s.rooms[strings.ToUpper(strings.TrimSpace(code))]
+	s.mu.RUnlock()
+	if !exists {
+		return nil, ErrRoomNotFound
+	}
+
+	now := time.Now()
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	req, ok := room.joinRequests[strings.TrimSpace(reqID)]
+	if !ok {
+		return nil, ErrJoinReqNotFound
+	}
+	if subtle.ConstantTimeCompare([]byte(secret), []byte(req.Secret)) != 1 {
+		return nil, ErrBadToken
+	}
+	if now.After(req.ExpiresAt) {
+		delete(room.joinRequests, reqID)
+		return &dto.JoinStatusResponse{Status: "expired"}, nil
+	}
+	resp := &dto.JoinStatusResponse{
+		Status: req.Status,
+		Code:   room.Code,
+		Crc32:  room.Crc32,
+	}
+	if req.Status == "approved" {
+		resp.Token = room.Token
+	}
+	return resp, nil
 }
 
 func (s *RoomStore) ValidateJoin(code, token, crc string) (*Room, error) {
@@ -556,4 +788,23 @@ func sanitizePlayerKey(s string) string {
 		}
 	}
 	return s
+}
+
+func sanitizeLabel(s, fallback string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return fallback
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s) && len(out) < maxLen; i++ {
+		c := s[i]
+		if c >= 0x20 && c <= 0x7e {
+			out = append(out, c)
+		}
+	}
+	res := strings.TrimSpace(string(out))
+	if res == "" {
+		return fallback
+	}
+	return res
 }
