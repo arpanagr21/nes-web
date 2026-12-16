@@ -65,10 +65,24 @@ export function decompressZeroRLE(src, dst, expectedLen) {
 }
 
 function makePlayerKey() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const existing = sessionStorage.getItem('nes-web-pk');
+      if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
+    }
+  } catch {}
+  let created;
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID().replace(/-/g, '');
+    created = crypto.randomUUID().replace(/-/g, '');
+  } else {
+    created = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
   }
-  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('nes-web-pk', created);
+    }
+  } catch {}
+  return created;
 }
 
 /**
@@ -156,6 +170,12 @@ export class NetplayClient {
     this.syncDv = new DataView(this.syncBuf.buffer);
 
     this.pingTimer = null;
+    this.pageUnloading = false;
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('beforeunload', () => {
+        this.pageUnloading = true;
+      });
+    }
   }
 
   isActive() {
@@ -238,8 +258,12 @@ export class NetplayClient {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
+    let wsOpened = false;
+    let wsErrored = false;
+
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      wsOpened = true;
       this.connected = true;
       this.reconnectAttempts = 0;
       this.needsSyncOnJoin = true;
@@ -256,9 +280,7 @@ export class NetplayClient {
 
     ws.onerror = () => {
       if (this.ws !== ws) return;
-      if (!this.manualDisconnect && this.reconnectAttempts === 0) {
-        this.onError('Connection hiccup — auto-reconnecting...');
-      }
+      wsErrored = true;
     };
 
     ws.onclose = () => {
@@ -269,17 +291,46 @@ export class NetplayClient {
         clearInterval(this.pingTimer);
         this.pingTimer = null;
       }
-      if (!this.manualDisconnect && this.wsUrl && this.reconnectAttempts < 6) {
-        const delayMs = Math.min(8000, 500 * (1 << this.reconnectAttempts));
-        this.reconnectAttempts++;
-        this.onStatus('reconnecting');
-        this.reconnectTimer = setTimeout(() => {
-          if (!this.manualDisconnect) this.openSocket(false);
-        }, delayMs);
-      } else {
+      if (this.manualDisconnect || this.pageUnloading || !this.wsUrl) {
         this.onStatus('disconnected');
+        return;
       }
+      if (!wsOpened && wsErrored && typeof fetch === 'function') {
+        const httpUrl = this.wsUrl.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+        fetch(httpUrl)
+          .then((resp) => {
+            if (this.manualDisconnect) return;
+            if (resp.status === 404 || resp.status === 403 || resp.status === 409) {
+              this.manualDisconnect = true;
+              this.onError(resp.status === 404 ? 'Room ended or expired — create a new room' : `Unable to join room (${resp.status})`);
+              this.onStatus('disconnected');
+              return;
+            }
+            this.scheduleReconnect();
+          })
+          .catch(() => {
+            if (!this.manualDisconnect) this.scheduleReconnect();
+          });
+        return;
+      }
+      this.scheduleReconnect();
     };
+  }
+
+  scheduleReconnect() {
+    if (!this.manualDisconnect && this.wsUrl && this.reconnectAttempts < 6) {
+      const delayMs = Math.min(8000, 500 * (1 << this.reconnectAttempts));
+      if (this.reconnectAttempts === 0) {
+        this.onError('Connection hiccup — auto-reconnecting...');
+      }
+      this.reconnectAttempts++;
+      this.onStatus('reconnecting');
+      this.reconnectTimer = setTimeout(() => {
+        if (!this.manualDisconnect) this.openSocket(false);
+      }, delayMs);
+    } else {
+      this.onStatus('disconnected');
+    }
   }
 
   disconnect() {
@@ -553,6 +604,19 @@ export class NetplayClient {
         this.lastStateSyncAt = Date.now();
         this.lastSyncedFrame = hostFrame;
         this.resetSyncState(hostFrame, true);
+        // Fast-forward any already-buffered confirmed authority inputs so Guest snaps straight to live frame
+        if (this.mySlot !== this.authoritySlot && this.confirmedFrame[this.authoritySlot] > this.frame) {
+          const catchEnd = Math.min(this.confirmedFrame[this.authoritySlot], this.frame + 16);
+          for (let f = this.frame; f < catchEnd; f++) {
+            const idx = f & (RING_SIZE - 1);
+            this.stateLen[idx] = this.nes.saveBinaryState(this.stateRing[idx]);
+            this.stateFrame[idx] = f;
+            this.stateHashRing[idx] = this.nes.stateHash();
+            this.applyInputsForFrame(f);
+            this.nes.stepFrame(false);
+            this.frame++;
+          }
+        }
         this.onStatus('synced');
         break;
       }
@@ -713,8 +777,8 @@ export class NetplayClient {
     ) {
       const estAuthFrame = this.confirmedFrame[this.authoritySlot] + halfRttFrames;
       const behind = estAuthFrame - this.frame;
-      if (behind >= 3) return Math.min(1.4, 1 + behind * 0.08);
-      if (behind <= -4) return 0.86;
+      if (behind >= 2) return Math.min(1.5, 1 + behind * 0.12);
+      if (behind <= -2) return 0.9;
       return 1;
     }
 
@@ -723,8 +787,8 @@ export class NetplayClient {
         if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
         if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1000) {
           const estPeerFrame = this.confirmedFrame[s] + halfRttFrames;
-          if (this.frame - estPeerFrame > 3) {
-            return 0.9;
+          if (this.frame - estPeerFrame > Math.max(8, halfRttFrames + 6)) {
+            return 0.92;
           }
         }
       }
@@ -782,7 +846,7 @@ export class NetplayClient {
   shouldWaitForPeers() {
     const now = Date.now();
     // Allow full RTT + jitter slack inside the 64-frame rollback buffer before pausing
-    const maxLead = Math.max(10, Math.ceil((this.rttMs || 0) / 16.67) + 8);
+    const maxLead = Math.max(14, Math.ceil((this.rttMs || 0) / 16.67) + 10);
     for (let s = 0; s < 4; s++) {
       if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
       if (this.confirmedFrame[s] >= 0 && now - this.lastHeardAt[s] < 1200) {

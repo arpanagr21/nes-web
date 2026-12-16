@@ -165,7 +165,7 @@ class EmulatorApp {
 
     this.bindUI();
     this.initPlayerName();
-    this.checkInviteInUrl();
+    this.restoreSessionOrInvite();
     this.autoShowTouchPad();
     this.refreshStorageUI();
     this.renderSaveSlots([]);
@@ -670,21 +670,52 @@ class EmulatorApp {
     return `${wsBase}${pathAndQuery}`;
   }
 
-  checkInviteInUrl() {
+  async restoreSessionOrInvite() {
     const params = new URLSearchParams(window.location.search);
-    const room = params.get('room');
-    const token = params.get('t');
-    if (room && token) {
-      $('net-invite-input').value = `${room.toUpperCase()}:${token}`;
+    const roomParam = params.get('room');
+    const tokenParam = params.get('t');
+
+    let savedSession = null;
+    try {
+      const raw = sessionStorage.getItem('nes-web-room-session');
+      if (raw) savedSession = JSON.parse(raw);
+    } catch {}
+
+    // If user refreshed while hosting or playing in a room, reclaim their exact slot seamlessly
+    if (savedSession?.code && savedSession?.token && (!roomParam || roomParam.toUpperCase() === savedSession.code)) {
       document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
       document.querySelector('.tab[data-tab="online"]')?.classList.add('active');
       $('tab-online')?.classList.add('active');
-      this.currentRoomCode = room.toUpperCase();
-      this.currentRoomToken = token;
+
+      this.currentRoomCode = savedSession.code;
+      this.currentRoomToken = savedSession.token;
+      this.currentHostToken = savedSession.hostToken || '';
+      if (savedSession.crc && this.currentCrc !== savedSession.crc) {
+        try {
+          const stored = await this.storage.getRom(savedSession.crc);
+          if (stored?.bytes) {
+            await this.startRom(stored.bytes, stored.name, { saveToVault: false });
+          }
+        } catch {}
+      }
+      this.updateShareLink();
+      this.connectToRoom(this.currentRoomCode, this.currentRoomToken, this.currentHostToken, this.currentCrc || 'pending');
+      this.showToast(`Rejoining room ${this.currentRoomCode}...`);
+      return;
+    }
+
+    if (roomParam && tokenParam) {
+      $('net-invite-input').value = `${roomParam.toUpperCase()}:${tokenParam}`;
+      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      document.querySelector('.tab[data-tab="online"]')?.classList.add('active');
+      $('tab-online')?.classList.add('active');
+      this.currentRoomCode = roomParam.toUpperCase();
+      this.currentRoomToken = tokenParam;
       this.currentHostToken = '';
-      this.connectToRoom(this.currentRoomCode, token, '', this.currentCrc || 'pending');
-      this.showToast(`Joining ${room.toUpperCase()} — syncing ROM P2P...`);
+      this.connectToRoom(this.currentRoomCode, tokenParam, '', this.currentCrc || 'pending');
+      this.showToast(`Joining ${roomParam.toUpperCase()} — requesting ROM from peers...`);
     }
   }
 
@@ -776,11 +807,20 @@ class EmulatorApp {
       q += `&ht=${encodeURIComponent(hostToken)}`;
     }
     this.netplay.inputDelay = Number($('sel-input-delay').value) || 0;
+    try {
+      sessionStorage.setItem('nes-web-room-session', JSON.stringify({
+        code: room,
+        token,
+        hostToken: hostToken || '',
+        crc: crc !== 'pending' ? crc : '',
+      }));
+    } catch {}
     this.netplay.connect({ wsUrl: this.getRelayWsUrl(q) });
     $('net-state').textContent = crc === 'pending' ? 'CONNECTING (P2P ROM)...' : 'CONNECTING...';
   }
 
   leaveRoom() {
+    try { sessionStorage.removeItem('nes-web-room-session'); } catch {}
     this.netplay.disconnect();
     this.currentRoomCode = '';
     this.currentRoomToken = '';
@@ -934,8 +974,9 @@ class EmulatorApp {
   }
 
   async sendJoinRequest(room) {
-    if (this.outboundRequest?.pollTimer) {
-      clearInterval(this.outboundRequest.pollTimer);
+    if (this.outboundRequest) {
+      this.outboundRequest.stopped = true;
+      clearTimeout(this.outboundRequest.pollTimer);
     }
     try {
       const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/request`, {
@@ -951,12 +992,15 @@ class EmulatorApp {
       if (!resp.ok) {
         throw new Error(data?.error?.message || `HTTP ${resp.status}`);
       }
-      this.outboundRequest = {
+      const req = {
         room: room.code,
         id: data.id,
         secret: data.secret,
-        pollTimer: setInterval(() => this.pollOutboundJoinRequest(), 700),
+        stopped: false,
+        pollTimer: null,
       };
+      this.outboundRequest = req;
+      req.pollTimer = setTimeout(() => this.pollOutboundJoinRequest(req), 450);
       this.renderNearbyRooms();
       this.showToast(`Sent join request to ${room.hostName} (${room.code})`);
     } catch (err) {
@@ -964,22 +1008,27 @@ class EmulatorApp {
     }
   }
 
-  async pollOutboundJoinRequest() {
-    const req = this.outboundRequest;
-    if (!req) return;
+  async pollOutboundJoinRequest(req = this.outboundRequest) {
+    if (!req || req.stopped || this.outboundRequest !== req) return;
     try {
       const q = `room=${encodeURIComponent(req.room)}&id=${encodeURIComponent(req.id)}&s=${encodeURIComponent(req.secret)}`;
       const resp = await fetch(`${this.getRelayHttpBase()}/api/rooms/request/status?${q}`);
+      if (req.stopped || this.outboundRequest !== req) return;
       if (!resp.ok) {
-        clearInterval(req.pollTimer);
+        req.stopped = true;
         this.outboundRequest = null;
         this.renderNearbyRooms();
         return;
       }
       const data = await resp.json();
-      if (data.status === 'pending') return;
+      if (req.stopped || this.outboundRequest !== req) return;
+      if (data.status === 'pending') {
+        req.pollTimer = setTimeout(() => this.pollOutboundJoinRequest(req), 700);
+        return;
+      }
 
-      clearInterval(req.pollTimer);
+      req.stopped = true;
+      clearTimeout(req.pollTimer);
       this.outboundRequest = null;
       this.renderNearbyRooms();
 
@@ -1007,11 +1056,15 @@ class EmulatorApp {
         this.connectToRoom(data.code, data.token, '', crcArg);
         this.showToast(
           crcArg === 'pending'
-            ? `Accepted into ${data.code}! Receiving ROM P2P from Host...`
+            ? `Accepted into ${data.code}! Requesting ROM from Host...`
             : `Accepted into ${data.code}!`,
         );
       }
-    } catch {}
+    } catch {
+      if (!req.stopped && this.outboundRequest === req) {
+        req.pollTimer = setTimeout(() => this.pollOutboundJoinRequest(req), 900);
+      }
+    }
   }
 
   handleIncomingJoinRequest(req) {
@@ -1125,6 +1178,9 @@ class EmulatorApp {
     $('net-state').textContent = status === 'fetching_rom' ? 'REQUESTING ROM...' : status.toUpperCase();
 
     if (!active) {
+      if (status === 'disconnected' && this.netplay.manualDisconnect) {
+        try { sessionStorage.removeItem('nes-web-room-session'); } catch {}
+      }
       $('net-slot').textContent = '-';
       $('net-ping').textContent = '-';
       this.renderNetPlayers(0, -1);
