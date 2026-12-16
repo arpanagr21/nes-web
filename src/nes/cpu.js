@@ -348,6 +348,7 @@ export class CPU {
     this.stallCycles = 0;
     this.nmiPending = false;
     this.irqPending = false;
+    this.externalIrq = false;
   }
 
   read(addr) {
@@ -415,6 +416,7 @@ export class CPU {
     this.stallCycles = 0;
     this.nmiPending = false;
     this.irqPending = false;
+    this.externalIrq = false;
   }
 
   triggerNMI() {
@@ -550,7 +552,7 @@ export class CPU {
     if (this.nmiPending) {
       return this.handleNMI();
     }
-    if (this.irqPending && !this.getFlag(FLAG_I)) {
+    if ((this.irqPending || this.externalIrq) && !this.getFlag(FLAG_I)) {
       return this.handleIRQ();
     }
 

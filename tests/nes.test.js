@@ -106,10 +106,12 @@ test('NES MMC3 (Mapper 4) PPU scanline IRQ fires CPU IRQ and preserves binary ro
     0x8d, 0x00, 0xc0, // STA $C000 (IRQ latch = 5)
     0x8d, 0x01, 0xc0, // STA $C001 (IRQ reload)
     0x8d, 0x01, 0xe0, // STA $E001 (IRQ enable)
+    0xa9, 0x08,       // LDA #$08
+    0x8d, 0x00, 0x20, // STA $2000 (SPR=$1000, BG=$0000 so A12 rises at dot 260)
     0xa9, 0x18,       // LDA #$18
-    0x8d, 0x01, 0x20, // STA $2001 (enable BG + sprite rendering so scanline counter clocks)
+    0x8d, 0x01, 0x20, // STA $2001 (enable BG + sprite rendering)
     0x58,             // CLI
-    0x4c, 0x12, 0x80, // JMP $8012 (spin waiting for IRQ)
+    0x4c, 0x17, 0x80, // JMP $8017 (spin waiting for IRQ)
   ];
   prg.set(code, 0); // Bank 0 at $8000
   // Put same code + vectors in last 8KB bank (offset 0x6000) so $E000..$FFFF has reset/IRQ vectors
@@ -145,4 +147,19 @@ test('NES MMC3 (Mapper 4) PPU scanline IRQ fires CPU IRQ and preserves binary ro
   nes.cartridge.cpuWrite(0x8001, 1);
   nes.loadBinaryState(snap);
   assert.equal(nes.stateHash(), hashBefore);
+
+  // Acknowledging MMC3 IRQ ($E000) clears CPU externalIrq immediately without spurious IRQ
+  nes.cartridge.mapper.irqAsserted = true;
+  nes.stepInstruction();
+  assert.equal(nes.cpu.externalIrq, true);
+  nes.cartridge.cpuWrite(0xe000, 0);
+  nes.stepInstruction();
+  assert.equal(nes.cpu.externalIrq, false);
+
+  // Loading another ROM performs a hard PPU reset clearing stale VRAM/OAM
+  nes.ppu.vram[0x123] = 0x77;
+  nes.ppu.oam[12] = 0x55;
+  nes.loadROM(createBuiltInMazeRom());
+  assert.equal(nes.ppu.vram[0x123], 0);
+  assert.equal(nes.ppu.oam[12], 0);
 });

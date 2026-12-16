@@ -104,7 +104,7 @@ export class NES {
     if (this.cartridge) {
       this.cartridge.reset();
     }
-    this.ppu.reset();
+    this.ppu.reset(hard);
     this.apu.reset();
     this.cpu.reset();
   }
@@ -117,9 +117,7 @@ export class NES {
       this.ppu.step();
       this.ppu.step();
     }
-    if (this.cartridge && this.cartridge.isIrqAsserted()) {
-      this.cpu.triggerIRQ();
-    }
+    this.cpu.externalIrq = Boolean(this.cartridge && this.cartridge.isIrqAsserted());
     return cpuCycles;
   }
 
@@ -448,6 +446,7 @@ export class NES {
       }
     }
     a.samples.length = 0;
+    this.cpu.externalIrq = Boolean(this.cartridge && this.cartridge.isIrqAsserted());
   }
 
   saveState() {
@@ -481,5 +480,6 @@ export class NES {
     this.ppu.deserialize(state.ppu);
     this.apu.deserialize(state.apu);
     this.cartridge.deserialize(state.cartridge);
+    this.cpu.externalIrq = Boolean(this.cartridge && this.cartridge.isIrqAsserted());
   }
 }

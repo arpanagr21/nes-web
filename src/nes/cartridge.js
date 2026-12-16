@@ -803,9 +803,10 @@ export class Cartridge {
     const flags7 = bytes[7];
 
     const isNes2 = (flags7 & 0x0c) === 0x08;
+    const dirtyHeader = !isNes2 && (bytes[12] | bytes[13] | bytes[14] | bytes[15]) !== 0;
     const mapperId = isNes2
       ? ((flags7 & 0xf0) | (flags6 >> 4) | ((bytes[8] & 0x0f) << 8))
-      : ((flags7 & 0xf0) | (flags6 >> 4));
+      : (((dirtyHeader ? 0 : (flags7 & 0xf0)) | (flags6 >> 4)));
 
     const hasTrainer = (flags6 & 0x04) !== 0;
     this.hasBattery = (flags6 & 0x02) !== 0;

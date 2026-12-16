@@ -78,7 +78,18 @@ export class PPU {
     this.cartridge = cartridge;
   }
 
-  reset() {
+  reset(hard = false) {
+    if (hard) {
+      this.vram.fill(0);
+      this.paletteRam.fill(0);
+      this.oam.fill(0);
+      for (let i = 0; i < this.frameBuffer.length; i += 4) {
+        this.frameBuffer[i] = 0;
+        this.frameBuffer[i + 1] = 0;
+        this.frameBuffer[i + 2] = 0;
+        this.frameBuffer[i + 3] = 255;
+      }
+    }
     this.ctrl = 0;
     this.mask = 0;
     this.status = 0;
@@ -416,6 +427,20 @@ export class PPU {
     this.frameBuffer[idx + 3] = 255;
   }
 
+  /**
+   * Clock MMC3 A12 scanline counter on the true rising-edge dot for current pattern tables.
+   */
+  clockScanlineMmc3(cy) {
+    if (!this.cartridge || !this.isRenderingEnabled()) return;
+    const bgHigh = (this.ctrl & 0x10) !== 0;
+    const sprHigh = (this.ctrl & 0x08) !== 0 || (this.ctrl & 0x20) !== 0;
+    if (cy === 260 && !bgHigh && sprHigh) {
+      this.cartridge.onScanline();
+    } else if (cy === 324 && bgHigh && (this.ctrl & 0x08) === 0 && (this.ctrl & 0x20) === 0) {
+      this.cartridge.onScanline();
+    }
+  }
+
   step() {
     const sl = this.scanline;
     const cy = this.cycle;
@@ -435,9 +460,10 @@ export class PPU {
       if (cy === 256 && this.isRenderingEnabled()) {
         this.incY();
       } else if (cy === 257 && this.isRenderingEnabled()) {
+        this.oamAddr = 0;
         this.copyHorizontal();
-      } else if (cy === 260 && this.isRenderingEnabled() && this.cartridge) {
-        this.cartridge.onScanline();
+      } else if (cy === 260 || cy === 324) {
+        this.clockScanlineMmc3(cy);
       }
     } else if (sl === 241 && cy === 1) {
       this.status |= 0x80; // VBlank start
@@ -448,9 +474,10 @@ export class PPU {
       if (cy === 1) {
         this.status &= ~0xe0; // Clear VBlank, Sprite 0 Hit, Overflow
       } else if (cy === 257 && this.isRenderingEnabled()) {
+        this.oamAddr = 0;
         this.copyHorizontal();
-      } else if (cy === 260 && this.isRenderingEnabled() && this.cartridge) {
-        this.cartridge.onScanline();
+      } else if (cy === 260 || cy === 324) {
+        this.clockScanlineMmc3(cy);
       } else if (cy >= 280 && cy <= 304 && this.isRenderingEnabled()) {
         this.copyVertical();
       }
