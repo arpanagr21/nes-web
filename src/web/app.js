@@ -34,7 +34,7 @@ class AudioEngine {
   async init(nes) {
     if (this.initialized) {
       if (this.ctx && this.ctx.state === 'suspended') {
-        await this.ctx.resume();
+        void this.ctx.resume().catch(() => {});
       }
       return;
     }
@@ -1199,13 +1199,12 @@ class EmulatorApp {
   }
 
   async startRom(romBytes, name, { saveToVault = false } = {}) {
-    await this.audio.init(this.nes);
-    this.audio.clear();
-
+    // Load cartridge synchronously first so P2P/WS streamed ROMs boot immediately even before a user click unlocks WebAudio
     const cart = this.nes.loadROM(romBytes);
     this.currentRomName = name;
     this.currentCrc = cart.crc32;
     this.netplay.setLocalRom(romBytes, name, cart.crc32);
+    void this.audio.init(this.nes).then(() => this.audio.clear()).catch(() => {});
 
     // Load battery SRAM if present in IndexedDB
     const savedSram = await this.storage.loadSram(cart.crc32);

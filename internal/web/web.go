@@ -82,6 +82,8 @@ func (s *EmbeddedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", a.ctype)
 	w.Header().Set("ETag", a.etag)
-	w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.Header().Set("CDN-Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	http.ServeContent(w, r, rel, time.Time{}, bytes.NewReader(a.raw))
 }

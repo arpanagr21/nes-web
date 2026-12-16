@@ -475,7 +475,7 @@ func (s *RoomStore) CheckJoinStatus(code, reqID, secret string) (*dto.JoinStatus
 	return resp, nil
 }
 
-func (s *RoomStore) ValidateJoin(code, token, crc string) (*Room, error) {
+func (s *RoomStore) ValidateJoin(code, token, _ string) (*Room, error) {
 	s.mu.RLock()
 	room, exists := s.rooms[strings.ToUpper(strings.TrimSpace(code))]
 	s.mu.RUnlock()
@@ -485,9 +485,7 @@ func (s *RoomStore) ValidateJoin(code, token, crc string) (*Room, error) {
 	if subtle.ConstantTimeCompare([]byte(token), []byte(room.Token)) != 1 {
 		return nil, ErrBadToken
 	}
-	if crc != "" && crc != "pending" && crc != room.Crc32 {
-		return nil, ErrCrcMismatch
-	}
+	// Clients whose local/default ROM differs from room.Crc32 connect and auto-stream the Host ROM over P2P/WS.
 	return room, nil
 }
 

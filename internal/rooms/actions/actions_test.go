@@ -440,4 +440,12 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	if gotMeta == nil || string(gotMeta[6:]) != "cafe1234Mario" {
 		t.Fatalf("guest did not receive MsgRomMeta: %v", gotMeta)
 	}
+
+	// 6. Guest who already had a different ROM loaded (e.g. MOJ MAZE) still upgrades WS cleanly so P2P/WS ROM streaming can swap ROMs
+	cWrongRom, brWrongRom := dialTestWS(t, srv.URL+"/ws?room="+created.Code+"&t="+created.Token+"&crc=4958a683&pk=wrongromguest1")
+	defer cWrongRom.Close()
+	wrongInfo := readServerBinary(t, brWrongRom)
+	if wrongInfo[0] != repository.MsgRoomInfo || string(wrongInfo[5:13]) != "cafe1234" {
+		t.Fatalf("expected ROOM_INFO with host crc cafe1234 for guest with mismatched local ROM, got %v", wrongInfo)
+	}
 }
