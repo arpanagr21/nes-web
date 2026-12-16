@@ -491,4 +491,19 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	if len(pad2) != 3 || ((pad2[1]>>2)&0x03) != 1 || pad2[2] != 0x80 {
 		t.Fatalf("expected TV mode Pad 2 locked to port=1 (P2) mask=0x80, got %v", pad2)
 	}
+
+	// 9. Explicit MsgLeave from Pad 1 immediately releases slot 1 so a new Phone gets P1 (slot 1), not P2 (slot 2)
+	writeClientMaskedBinary(t, cGuest, []byte{repository.MsgLeave})
+	for tries := 0; tries < 5; tries++ {
+		p := readServerBinary(t, br1)
+		if p[0] == repository.MsgRoomInfo && (p[2]&2) == 0 {
+			break
+		}
+	}
+	cNewPad, brNewPad := dialTestWS(t, srv.URL+"/ws?room="+created.Code+"&t="+created.Token+"&crc=pending&pk=brandnewphone1")
+	defer cNewPad.Close()
+	newInfo := readServerBinary(t, brNewPad)
+	if newInfo[0] != repository.MsgRoomInfo || newInfo[1] != 1 {
+		t.Fatalf("expected brand new phone after Pad 1 left to get slot=1 (P1 in TV mode), got %v", newInfo)
+	}
 }

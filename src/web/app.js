@@ -1,4 +1,5 @@
 import { NES, BINARY_STATE_MAX_BYTES } from '../nes/nes.js';
+import { computeCrc32 } from '../nes/cartridge.js';
 import { Button } from '../nes/controller.js';
 import { NES_PALETTE } from '../nes/ppu.js';
 import { createBuiltInMazeRom } from '../nes/demo-rom.js';
@@ -760,12 +761,22 @@ class EmulatorApp {
       const asPad = Boolean(savedSession.controllerOnly || padParam);
       const tvMode = Boolean(savedSession.tvMode);
       if (!asPad && savedSession.crc && this.currentCrc !== savedSession.crc) {
+        let restoredRom = false;
         try {
           const stored = await this.storage.getRom(savedSession.crc);
           if (stored?.bytes) {
             await this.startRom(stored.bytes, stored.name, { saveToVault: false });
+            restoredRom = true;
           }
         } catch {}
+        if (!restoredRom) {
+          const demo = createBuiltInMazeRom();
+          if (computeCrc32(demo) === savedSession.crc) {
+            await this.launchDemoRom();
+          } else {
+            this.showToast('Session reconnected — drop your .nes file to resume video');
+          }
+        }
       }
       this.updateShareLink();
       this.connectToRoom(this.currentRoomCode, this.currentRoomToken, this.currentHostToken, asPad ? 'pending' : (this.currentCrc || 'pending'), {

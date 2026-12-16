@@ -20,6 +20,7 @@ export const NET_MSG = {
   ROM_CHUNK: 0x10,
   PAD_INPUT: 0x11,
   HOST_MODE: 0x12,
+  LEAVE: 0x13,
 };
 
 const MAX_P2P_ROM_BYTES = 2 * 1024 * 1024;
@@ -361,9 +362,14 @@ export class NetplayClient {
     this.manualDisconnect = true;
     this.wsUrl = '';
     this.roomJoined = false;
+    this.lastPadMask = 0;
+    this.lastDispatchedPadMask = -1;
     this.clearTimers();
     this.closeAllPeers();
     if (this.ws) {
+      if (this.ws.readyState === WebSocket.OPEN) {
+        try { this.ws.send(new Uint8Array([NET_MSG.LEAVE])); } catch {}
+      }
       this.detachSocket(this.ws);
       this.ws = null;
     }

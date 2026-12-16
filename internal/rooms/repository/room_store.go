@@ -24,7 +24,7 @@ const (
 	SendQueueSize      = 512  // ~8.5s buffer at 60fps so brief tab pauses never drop
 	ReadTimeout        = 45 * time.Second
 	PingInterval       = 10 * time.Second
-	SlotGracePeriod    = 30 * time.Second
+	SlotGracePeriod    = 5 * time.Second
 	IdleRoomExpiration = 120 * time.Second
 )
 
@@ -46,6 +46,7 @@ const (
 	MsgRomChunk   byte = 0x10
 	MsgPadInput   byte = 0x11
 	MsgHostMode   byte = 0x12
+	MsgLeave      byte = 0x13
 )
 
 const (
@@ -539,6 +540,21 @@ func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey, hostTok
 			staleOld = room.players[0]
 		}
 	} else {
+		// If no guests/pads are currently connected at all, clear stale guest reservations so first joining pad always gets P1
+		anyGuestOnline := false
+		for i := 1; i < MaxPlayersPerRoom; i++ {
+			if room.players[i] != nil {
+				anyGuestOnline = true
+				break
+			}
+		}
+		if !anyGuestOnline {
+			for i := 1; i < MaxPlayersPerRoom; i++ {
+				room.reservedKeys[i] = ""
+				room.reservedUntil[i] = time.Time{}
+			}
+		}
+
 		// Guests ONLY use Slots 1..3 (P2..P4), never Slot 0 (P1)
 		if playerKey != "" {
 			for i := 1; i < MaxPlayersPerRoom; i++ {
@@ -849,6 +865,17 @@ func (c *Client) handleMessage(msg []byte) {
 		if auth != nil && auth != c {
 			auth.enqueue([]byte{MsgPadInput, byte((lockedPort&0x03)<<2) | byte(c.slot&0x03), msg[2]})
 		}
+
+	case MsgLeave:
+		// Client explicitly clicked Leave / X: release its slot reservation immediately so next player can take P1
+		c.room.mu.Lock()
+		if c.slot >= 0 && c.slot < MaxPlayersPerRoom {
+			c.room.reservedKeys[c.slot] = ""
+			c.room.reservedUntil[c.slot] = time.Time{}
+		}
+		c.playerKey = ""
+		c.room.mu.Unlock()
+		c.close()
 	}
 }
 
