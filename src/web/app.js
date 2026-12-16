@@ -151,6 +151,7 @@ class EmulatorApp {
     this.outboundRequest = null;
     this.nearbyRooms = [];
     this.lastNearbyScope = 'wan';
+    this.lastNearbyHint = '';
     this.nearbyTimer = null;
     this.cheats = [];
     this.ramPrevSnapshot = null;
@@ -651,12 +652,15 @@ class EmulatorApp {
         const [r, t] = raw.split(':');
         room = (r || '').trim().toUpperCase();
         token = (t || '').trim();
+      } else if (/^[A-Z0-9_-]{3,12}$/i.test(raw)) {
+        await this.sendJoinRequest({ code: raw.toUpperCase(), hostName: raw.toUpperCase() });
+        return;
       }
     } catch {
       // fall through
     }
     if (!room || !token) {
-      this.showToast('Invalid invite (need URL or ROOM:TOKEN)');
+      this.showToast('Enter Room Code (e.g. N928) or full invite URL');
       return;
     }
     this.pendingInvite = null;
@@ -714,7 +718,7 @@ class EmulatorApp {
     this.stopNearbyAutoScan();
     this.nearbyTimer = setInterval(() => {
       if (!this.netplay.connected) this.scanNearbyRooms();
-    }, 4000);
+    }, 2500);
   }
 
   stopNearbyAutoScan() {
@@ -731,19 +735,20 @@ class EmulatorApp {
       const data = await resp.json();
       this.nearbyRooms = Array.isArray(data.rooms) ? data.rooms : [];
       this.lastNearbyScope = data.networkScope || 'wan';
-      this.renderNearbyRooms(this.lastNearbyScope);
+      this.lastNearbyHint = data.callerHint || '';
+      this.renderNearbyRooms(this.lastNearbyScope, this.lastNearbyHint);
     } catch {}
   }
 
-  renderNearbyRooms(scope = this.lastNearbyScope) {
+  renderNearbyRooms(scope = this.lastNearbyScope, hint = this.lastNearbyHint) {
     const scopeEl = $('nearby-scope-text');
     const listEl = $('nearby-rooms-list');
     if (!listEl) return;
 
     if (scopeEl) {
       scopeEl.textContent = scope === 'lan'
-        ? 'LOCAL LAN DETECTED — ZERO-INTERNET WI-FI READY'
-        : 'SHOWING ROOMS SHARING YOUR WI-FI / PUBLIC IP';
+        ? 'LOCAL LAN — ZERO-INTERNET WI-FI READY'
+        : `NET: ${hint || 'WAN'} • OR ENTER ROOM CODE ABOVE TO REQUEST`;
     }
 
     const visible = this.nearbyRooms.filter((r) => r.code !== this.currentRoomCode);

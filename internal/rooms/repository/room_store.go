@@ -20,8 +20,8 @@ const (
 	MaxRooms           = 250
 	MaxPlayersPerRoom  = 4
 	MaxWSFrameBytes    = 32768
-	MaxMsgsPerSec      = 600 // Supports 120Hz bursts + rollback catch-up
-	SendQueueSize      = 512 // ~8.5s buffer at 60fps so brief tab pauses never drop
+	MaxMsgsPerSec      = 2000 // Supports 120Hz+ displays + rollback catch-up bursts
+	SendQueueSize      = 512  // ~8.5s buffer at 60fps so brief tab pauses never drop
 	ReadTimeout        = 45 * time.Second
 	PingInterval       = 10 * time.Second
 	SlotGracePeriod    = 30 * time.Second
@@ -311,7 +311,7 @@ func (s *RoomStore) RequestJoin(code, playerName, crc, networkKey string) (*Join
 	cleanCrc := strings.ToLower(strings.TrimSpace(crc))
 
 	room.mu.Lock()
-	if !room.Discoverable || room.NetworkKey == "" || room.NetworkKey != networkKey {
+	if !room.Discoverable {
 		room.mu.Unlock()
 		return nil, ErrWrongNetwork
 	}

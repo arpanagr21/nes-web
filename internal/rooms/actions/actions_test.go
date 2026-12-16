@@ -300,15 +300,28 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	defer nearResp.Body.Close()
 	var near dto.NearbyRoomsResponse
 	_ = json.NewDecoder(nearResp.Body).Decode(&near)
-	if near.NetworkScope != "lan" || len(near.Rooms) != 1 || near.Rooms[0].Code != "LAN1" {
+	if near.NetworkScope != "lan" || near.CallerHint != "lan" || len(near.Rooms) != 1 || near.Rooms[0].Code != "LAN1" {
 		t.Fatalf("unexpected nearby response: %+v", near)
 	}
 
-	// Verify another public WAN IP does NOT see the room
+	// Verify another public WAN IP does NOT see the room in Nearby list (privacy),
+	// while still returning a masked caller hint
 	wanResp, err := application.Rooms.Nearby.Run(context.Background(), "203.0.113.55")
-	if err != nil || len(wanResp.Rooms) != 0 {
-		t.Fatalf("expected 0 rooms for different network, got %+v", wanResp)
+	if err != nil || len(wanResp.Rooms) != 0 || wanResp.CallerHint != "203.0.*.*" {
+		t.Fatalf("expected 0 rooms and masked hint for different network, got %+v", wanResp)
 	}
+
+	// Cross-IP friend (e.g. IPv6 or mobile data) requesting directly by 4-letter room code still works and still needs Host approval
+	crossReq, err := application.Rooms.RequestJoin.Run(context.Background(), dto.RequestJoinRequest{
+		Room:       "LAN1",
+		PlayerName: "MobileFriend",
+		Crc32:      "cafe1234",
+		NetworkKey: "203.0.113.55",
+	})
+	if err != nil || crossReq.ID == "" {
+		t.Fatalf("expected room-code join request from another network to queue for host approval, got err=%v", err)
+	}
+	_ = readServerBinary(t, br1) // drain MobileFriend notice from c1
 
 	// 3. Guest sends join request -> Host receives MsgJoinReq immediately over WS
 	reqResp, err := http.Post(

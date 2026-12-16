@@ -31,6 +31,7 @@ type NearbyRoomItem struct {
 
 type NearbyRoomsResponse struct {
 	NetworkScope string           `json:"networkScope"`
+	CallerHint   string           `json:"callerHint,omitempty"`
 	Rooms        []NearbyRoomItem `json:"rooms"`
 }
 

@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/arpanagr21/nes-web/internal/rooms/dto"
 	"github.com/arpanagr21/nes-web/internal/rooms/repository"
@@ -27,8 +28,24 @@ func (a *NearbyRoomsAction) Run(_ context.Context, networkKey string) (*dto.Near
 	}
 	return &dto.NearbyRoomsResponse{
 		NetworkScope: scope,
+		CallerHint:   maskNetworkHint(networkKey),
 		Rooms:        a.store.ListNearby(networkKey),
 	}, nil
+}
+
+func maskNetworkHint(key string) string {
+	if key == "" || key == "lan" {
+		return key
+	}
+	if i := strings.IndexByte(key, '.'); i > 0 {
+		if j := strings.IndexByte(key[i+1:], '.'); j >= 0 {
+			return key[:i+1+j] + ".*.*"
+		}
+	}
+	if i := strings.IndexByte(key, ':'); i > 0 {
+		return key[:i] + ":*"
+	}
+	return key
 }
 
 func (a *NearbyRoomsAction) Handler() http.HandlerFunc {
