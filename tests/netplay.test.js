@@ -567,4 +567,17 @@ test('Phone-as-Controller (controllerOnly) skips ROM download and drives TV Host
   tvHost.peers.set(2, { dc: { readyState: 'open' } });
   tvHost.rttMs = 3;
   assert.equal(tvHost.isLocalWifiP2P(), true);
+
+  // When Host plays as P1 (tvMode=false), remote pad targeting P2 merges cleanly during stepFrame
+  const normalHostNes = new NES();
+  const c2 = normalHostNes.loadROM(rom);
+  const normalHost = new NetplayClient(normalHostNes);
+  normalHost.mySlot = 0;
+  normalHost.roomJoined = true;
+  normalHost.playerMask = 0x03;
+  normalHost.handlePacket(new Uint8Array([NET_MSG.PAD_INPUT, (1 << 2) | 1, 1 << Button.DOWN]), null);
+  normalHost.stepFrame(1 << Button.RIGHT);
+  assert.equal(normalHostNes.controller1.state, 1 << Button.RIGHT);
+  assert.equal(normalHostNes.controller2.state, 1 << Button.DOWN);
+  assert.equal(c2.crc32, cartHost.crc32);
 });

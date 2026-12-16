@@ -116,15 +116,12 @@
 
           <!-- Classic NES Faceplate Virtual Controller -->
           <div class="phone-pad-hud hidden" id="phone-pad-hud">
-            <div class="phone-pad-meta">
-              <strong id="phone-pad-room">REMOTE PAD</strong>
-              <span class="muted" id="phone-pad-status">CONNECTING...</span>
-            </div>
+            <span class="phone-pad-status" id="phone-pad-status">CONNECTING...</span>
             <div class="phone-pad-ports" role="group" aria-label="Controller Port">
               <button type="button" class="btn btn-xs btn-gold pad-port-btn active" data-port="0">P1</button>
               <button type="button" class="btn btn-xs btn-secondary pad-port-btn" data-port="1">P2</button>
               <button type="button" class="btn btn-xs btn-secondary pad-port-btn" data-port="2">P3</button>
-              <button type="button" class="btn btn-xs btn-danger" id="btn-exit-phone-pad">EXIT</button>
+              <button type="button" class="btn btn-xs btn-danger" id="btn-exit-phone-pad" title="Disconnect remote controller">✕</button>
             </div>
           </div>
           <div class="virtual-pad pixel-box hidden" id="virtual-pad">
@@ -278,7 +275,6 @@
               <div class="net-host-row">
                 <input type="text" id="net-custom-code" maxlength="12" placeholder="Room name (optional, e.g. MOJ1)" />
                 <button class="btn btn-primary btn-sm" id="btn-host-room">HOST ROOM</button>
-                <button class="btn btn-gold btn-sm" id="btn-host-tv" title="Use this laptop as TV screen while phones connect as P1/P2 controllers">TV PADS</button>
               </div>
 
               <div class="net-share-row hidden" id="net-share-row">
@@ -326,6 +322,10 @@
             </div>
 
             <div class="net-opts">
+              <label class="toggle-row" title="Unchecked = Laptop plays as P1 and Pad links join as P2+. Checked = Laptop is Screen only and Pads take P1, P2...">
+                <input type="checkbox" id="chk-net-tvonly" />
+                <span>SCREEN ONLY (TV — PHONES TAKE P1+)</span>
+              </label>
               <label class="toggle-row">
                 <input type="checkbox" id="chk-net-fourscore" />
                 <span>4-PLAYER FOUR SCORE MODE</span>

@@ -19,6 +19,7 @@ export const NET_MSG = {
   ROM_META: 0x0f,
   ROM_CHUNK: 0x10,
   PAD_INPUT: 0x11,
+  HOST_MODE: 0x12,
 };
 
 const MAX_P2P_ROM_BYTES = 2 * 1024 * 1024;
@@ -104,6 +105,7 @@ export class NetplayClient {
 
     this.controllerOnly = false;
     this.tvMode = false;
+    this.remoteTvOnly = false;
     this.padPeerMask = 0;
     this.padSlotMasks = new Uint8Array(4);
     this.padSlotPorts = new Uint8Array(4);
@@ -422,6 +424,13 @@ export class NetplayClient {
     this.sendBytes(new Uint8Array([NET_MSG.FOUR_SCORE, enabled ? 1 : 0]));
   }
 
+  sendTvOnly(enabled) {
+    this.tvMode = Boolean(enabled);
+    if (this.mySlot === this.authoritySlot && this.connected) {
+      this.sendBytes(new Uint8Array([NET_MSG.HOST_MODE, enabled ? 1 : 0]));
+    }
+  }
+
   sendReset() {
     if (this.mySlot !== this.authoritySlot) return;
     this.resetSyncState(0);
@@ -485,8 +494,10 @@ export class NetplayClient {
         const firstJoin = !this.roomJoined;
         this.mySlot = pkt[1];
         this.playerMask = pkt[2];
-        this.fourScore = pkt[3] !== 0;
+        this.fourScore = (pkt[3] & 1) !== 0;
+        this.remoteTvOnly = (pkt[3] & 2) !== 0;
         this.authoritySlot = pkt.length >= 5 ? pkt[4] : 0;
+        this.padPeerMask &= this.playerMask;
         if (pkt.length >= 13 && this.textDecoder) {
           this.roomCrc = this.textDecoder.decode(pkt.subarray(5, 13)).toLowerCase();
         }
@@ -528,6 +539,7 @@ export class NetplayClient {
           mySlot: this.mySlot,
           playerMask: this.playerMask,
           fourScore: this.fourScore,
+          tvOnly: this.remoteTvOnly,
           authoritySlot: this.authoritySlot,
           roomCrc: this.roomCrc,
         });
@@ -792,6 +804,7 @@ export class NetplayClient {
     if (targetFrame < 0) return true;
     for (let s = 0; s < 4; s++) {
       if (s === this.mySlot || (this.playerMask & (1 << s)) === 0) continue;
+      if ((this.padPeerMask & (1 << s)) !== 0) continue;
       if (this.confirmedFrame[s] < targetFrame) return false;
     }
     return true;
@@ -996,6 +1009,17 @@ export class NetplayClient {
     this.stateLen[curIdx] = this.nes.saveBinaryState(this.stateRing[curIdx]);
     this.stateFrame[curIdx] = this.frame;
     this.stateHashRing[curIdx] = this.nes.stateHash();
+
+    // Inject inputs from any wireless Phone Pads targeting P2..P4 while Host plays locally + online
+    if (this.padPeerMask !== 0) {
+      for (let s = 0; s < 4; s++) {
+        if ((this.padPeerMask & (1 << s)) !== 0) {
+          const port = this.padSlotPorts[s] & 0x03;
+          this.inputs[port][this.frame & 255] = this.padSlotMasks[s];
+          this.confirmedFrame[port] = this.frame;
+        }
+      }
+    }
 
     this.applyInputsForFrame(this.frame);
     this.nes.stepFrame(true);

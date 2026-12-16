@@ -1316,7 +1316,7 @@ body {
 
 .net-host-row {
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: 1fr auto;
   gap: 6px;
   margin-bottom: 8px;
 }
@@ -1760,93 +1760,102 @@ body {
 
 /* Remote Phone-as-Controller Mode & Strict Anti-Scroll Lock */
 .phone-pad-hud {
+  position: fixed;
+  top: max(6px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--panel-bg);
-  border: 3px solid var(--gold);
-  box-shadow: 4px 4px 0 #000;
+  gap: 10px;
+  padding: 4px 10px;
+  background: rgba(15, 17, 32, 0.9);
+  border: 2px solid var(--gold);
+  box-shadow: 3px 3px 0 #000;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .phone-pad-hud.hidden {
   display: none;
 }
 
-.phone-pad-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 0.75rem;
+.phone-pad-status {
+  font-size: 0.65rem;
+  color: var(--cyan);
+  white-space: nowrap;
 }
 
 .phone-pad-ports {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
+html:has(body.phone-pad-mode),
 body.phone-pad-mode {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100dvh;
-  overflow: hidden;
-  overscroll-behavior: none;
-  touch-action: none;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  touch-action: none !important;
 }
 
-body.phone-pad-mode .app-shell {
-  height: 100dvh;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
+body.phone-pad-mode .brick-world,
+body.phone-pad-mode .app-shell,
+body.phone-pad-mode .workspace,
+body.phone-pad-mode .console-stage {
+  width: 100% !important;
+  max-width: none !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
 }
 
 body.phone-pad-mode .topbar,
-body.phone-pad-mode .tv-chassis,
+body.phone-pad-mode .tv-bezel,
 body.phone-pad-mode .transport-bar,
 body.phone-pad-mode .side-dock,
 body.phone-pad-mode .inspector {
   display: none !important;
 }
 
-body.phone-pad-mode .main-grid,
-body.phone-pad-mode .console-stage {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-  height: 100%;
-}
-
 body.phone-pad-mode .virtual-pad {
   display: flex !important;
-  position: static !important;
-  flex: 1;
-  width: 100%;
-  padding: 18px 22px;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100dvh !important;
+  padding: max(42px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)) !important;
   background: #cfd2d8 !important;
-  border: 4px solid #000 !important;
+  border: none !important;
   pointer-events: auto !important;
+  justify-content: space-between !important;
+  align-items: center !important;
   box-shadow:
-    inset 4px 4px 0 #f4f6fa,
-    inset -4px -4px 0 #8a8f9b,
-    6px 6px 0 #000 !important;
+    inset 6px 6px 0 #f4f6fa,
+    inset -6px -6px 0 #8a8f9b !important;
 }
 
 body.phone-pad-mode .dpad {
-  grid-template-columns: repeat(3, minmax(46px, 14vw));
-  grid-template-rows: repeat(3, minmax(46px, 14vw));
-  max-width: 210px;
-  max-height: 210px;
+  grid-template-columns: repeat(3, minmax(50px, 15vw));
+  grid-template-rows: repeat(3, minmax(50px, 15vw));
+  max-width: 225px;
+  max-height: 225px;
 }
 
 body.phone-pad-mode .round-btn {
-  width: min(82px, 18vw);
-  height: min(82px, 18vw);
-  font-size: 1.15rem;
+  width: min(88px, 19vw);
+  height: min(88px, 19vw);
+  font-size: 1.2rem;
 }

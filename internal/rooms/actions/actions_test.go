@@ -456,4 +456,18 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	if len(gotPad) != 3 || (gotPad[1]&0x03) != 1 || ((gotPad[1]>>2)&0x03) != 0 || gotPad[2] != 0x81 {
 		t.Fatalf("expected MsgPadInput stamped with slot=1 targetPort=0 mask=0x81, got %v", gotPad)
 	}
+
+	// 8. Host can toggle Screen-Only TV mode (bit 1 of ROOM_INFO flags) live via MsgHostMode
+	writeClientMaskedBinary(t, c1, []byte{repository.MsgHostMode, 1})
+	var gotMode []byte
+	for tries := 0; tries < 5; tries++ {
+		p := readServerBinary(t, brGuest)
+		if p[0] == repository.MsgRoomInfo && (p[3]&2) != 0 {
+			gotMode = p
+			break
+		}
+	}
+	if gotMode == nil {
+		t.Fatal("guest did not receive ROOM_INFO with tvOnly flag after MsgHostMode")
+	}
 }

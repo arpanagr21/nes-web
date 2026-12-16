@@ -45,6 +45,7 @@ const (
 	MsgRomMeta    byte = 0x0F
 	MsgRomChunk   byte = 0x10
 	MsgPadInput   byte = 0x11
+	MsgHostMode   byte = 0x12
 )
 
 const (
@@ -111,6 +112,7 @@ type Room struct {
 	HostToken     string
 	Crc32         string
 	FourScore     bool
+	TvOnly        bool
 	NetworkKey    string
 	NetworkKeys   map[string]bool
 	HostName      string
@@ -150,7 +152,10 @@ func (r *Room) broadcastRoomInfoLocked() {
 	mask := r.playerMaskLocked()
 	var fs byte
 	if r.FourScore {
-		fs = 1
+		fs |= 1
+	}
+	if r.TvOnly {
+		fs |= 2
 	}
 	auth := byte(r.AuthoritySlot)
 	pkt := make([]byte, 5+len(r.Crc32))
@@ -718,6 +723,17 @@ func (c *Client) handleMessage(msg []byte) {
 		c.room.mu.Lock()
 		if c.slot == c.room.AuthoritySlot {
 			c.room.FourScore = msg[1] != 0
+			c.room.broadcastRoomInfoLocked()
+		}
+		c.room.mu.Unlock()
+
+	case MsgHostMode:
+		if len(msg) != 2 {
+			return
+		}
+		c.room.mu.Lock()
+		if c.slot == c.room.AuthoritySlot {
+			c.room.TvOnly = msg[1] != 0
 			c.room.broadcastRoomInfoLocked()
 		}
 		c.room.mu.Unlock()
