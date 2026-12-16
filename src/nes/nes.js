@@ -277,6 +277,20 @@ export class NES {
       wBytes(cart.chr); // 8192
     }
 
+    // Bus open-bus & internal controller shift/strobe latches (preserve live ctrl.state input masks)
+    w8(this.bus.openBus);
+    for (let i = 0; i < 4; i++) {
+      const ctrl = this.controllers[i];
+      w8(ctrl.shiftReg);
+      w8(ctrl.strobe ? 1 : 0);
+    }
+    for (const port of [this.bus.port1, this.bus.port2]) {
+      w8((port.fourScore ? 1 : 0) | (port.strobe ? 2 : 0));
+      w8(port.readIndex);
+      w8(port.latchedPrimary);
+      w8(port.latchedSecondary);
+    }
+
     return o;
   }
 
@@ -392,6 +406,23 @@ export class NES {
     rBytes(cart.prgRam);
     if (hasChrRam && cart.hasChrRam) {
       rBytes(cart.chr);
+    }
+
+    if (o + 17 <= inBuf.length) {
+      this.bus.openBus = r8();
+      for (let i = 0; i < 4; i++) {
+        const ctrl = this.controllers[i];
+        ctrl.shiftReg = r8();
+        ctrl.strobe = r8() !== 0;
+      }
+      for (const port of [this.bus.port1, this.bus.port2]) {
+        const pf = r8();
+        port.fourScore = (pf & 1) !== 0;
+        port.strobe = (pf & 2) !== 0;
+        port.readIndex = r8();
+        port.latchedPrimary = r8();
+        port.latchedSecondary = r8();
+      }
     }
     a.samples.length = 0;
   }

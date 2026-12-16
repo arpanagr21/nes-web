@@ -837,21 +837,84 @@ body {
   justify-content: flex-end;
 }
 
+.keymap-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.keymap-toolbar {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.keymap-scope-btn {
+  flex: 1;
+}
+
+.keymap-hint {
+  margin: 8px 0 0;
+  font-size: 0.62rem;
+}
+
 .keymap-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-top: 10px;
+  gap: 5px;
+  margin-top: 8px;
 }
 
 .keymap-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 0.75rem;
-  padding: 6px 8px;
+  gap: 6px;
+  font-size: 0.7rem;
+  padding: 5px 8px;
   background: var(--panel-inner);
   border: 2px solid #2e3454;
+}
+
+.keymap-slots {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.keybind-btn {
+  min-width: 66px;
+  font-family: var(--font-pixel);
+  font-size: 0.62rem;
+  background: #060710;
+  border: 2px solid var(--gold);
+  padding: 4px 6px;
+  color: var(--gold);
+  cursor: pointer;
+  text-align: center;
+}
+
+.keybind-btn.empty {
+  border-color: #3a4066;
+  color: #7c84a8;
+}
+
+.keybind-btn:hover {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.keybind-btn.listening {
+  background: #2b2204;
+  border-color: var(--cyan);
+  color: #ffffff;
+  animation: pulse-bind 0.7s infinite alternate;
+}
+
+@keyframes pulse-bind {
+  from { box-shadow: 0 0 0 0 rgba(56, 224, 248, 0.25); }
+  to { box-shadow: 0 0 0 2px rgba(56, 224, 248, 0.8); }
 }
 
 kbd {

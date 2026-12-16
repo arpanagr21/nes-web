@@ -574,12 +574,13 @@ export class APU {
 
     this.cycle++;
 
-    // Sample emission
+    // Sample emission (always advance filter state so headless rollback stays bit-identical)
     this.sampleAccumulator += this.sampleRate;
     if (this.sampleAccumulator >= CPU_FREQ) {
       this.sampleAccumulator -= CPU_FREQ;
+      const sample = this.mix();
       if (this.audioEnabled && this.samples.length < 8192) {
-        this.samples.push(this.mix());
+        this.samples.push(sample);
       }
     }
   }

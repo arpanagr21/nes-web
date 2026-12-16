@@ -329,16 +329,17 @@
 
           <!-- Tab: Controls & Video -->
           <div class="tab-panel" id="tab-controls">
-            <h3>PLAYER 1 KEYS</h3>
-            <div class="keymap-list">
-              <div class="keymap-row"><span>D-PAD</span><kbd>ARROWS / WASD</kbd></div>
-              <div class="keymap-row"><span>A (DASH)</span><kbd>Z / J</kbd></div>
-              <div class="keymap-row"><span>B BUTTON</span><kbd>X / K</kbd></div>
-              <div class="keymap-row"><span>START</span><kbd>ENTER</kbd></div>
-              <div class="keymap-row"><span>SELECT</span><kbd>SHIFT</kbd></div>
-              <div class="keymap-row"><span>QUICK SAVE/LOAD</span><kbd>F5 / F8</kbd></div>
-              <div class="keymap-row"><span>PAUSE</span><kbd>SPACE</kbd></div>
+            <div class="keymap-header">
+              <h3>KEY MAPPER</h3>
+              <button class="btn btn-xs btn-secondary" id="btn-reset-keymap" title="Restore default key bindings">RESET</button>
             </div>
+            <div class="keymap-toolbar" role="tablist" aria-label="Key mapper target">
+              <button class="btn btn-xs btn-gold keymap-scope-btn active" data-scope="0">P1 KEYS</button>
+              <button class="btn btn-xs btn-secondary keymap-scope-btn" data-scope="1">P2 KEYS</button>
+              <button class="btn btn-xs btn-secondary keymap-scope-btn" data-scope="hotkey">HOTKEYS</button>
+            </div>
+            <p class="muted keymap-hint" id="keymap-hint">CLICK A SLOT THEN PRESS ANY KEY (RIGHT-CLICK TO CLEAR).</p>
+            <div class="keymap-list" id="keymap-list"></div>
 
             <div class="gamepad-status" id="gamepad-status">
               GAMEPAD: PLUG IN USB / BLUETOOTH PAD &amp; PRESS A BUTTON.

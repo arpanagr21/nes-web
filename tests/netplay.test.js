@@ -158,26 +158,38 @@ test('NetplayClient detects RAM desync via rolling stateHashRing even when Guest
   host.sendBytes = (bytes) => guestInbox.push(new Uint8Array(bytes));
   guest.sendBytes = (bytes) => hostInbox.push(new Uint8Array(bytes));
 
-  // Advance 30 frames together so Host emits HASH(30, ...)
-  for (let i = 0; i < 30; i++) {
+  // Advance 25 frames together, corrupt 1 RAM byte on Guest, then advance to frame 60 so Host emits HASH(40)
+  for (let i = 0; i < 25; i++) {
     host.stepFrame(0);
     guest.stepFrame(0);
     while (hostInbox.length) host.handlePacket(hostInbox.shift());
+    while (guestInbox.length) guest.handlePacket(guestInbox.shift());
   }
 
-  // Corrupt 1 RAM byte on Guest at frame 30, then advance Guest 4 frames ahead of Host before processing HASH(30)
+  const heldHashes = [];
   nesGuest.bus.ram[0x0044] ^= 0xff;
+  for (let i = 25; i < 60; i++) {
+    host.stepFrame(0);
+    guest.stepFrame(0);
+    while (hostInbox.length) host.handlePacket(hostInbox.shift());
+    while (guestInbox.length) {
+      const p = guestInbox.shift();
+      if (p[0] === 0x02) heldHashes.push(p);
+      else guest.handlePacket(p);
+    }
+  }
   for (let i = 0; i < 4; i++) {
     guest.stepFrame(0);
   }
-  assert.equal(guest.frame, 34);
-  assert.equal(host.frame, 30);
+  assert.equal(guest.frame, 64);
+  assert.equal(host.frame, 60);
 
-  // Guest receives Host packets including HASH(30) -> must detect mismatch at frame 30 and request RESYNC_REQ
+  // Guest receives Host HASH(40) -> must detect mismatch at frame 40 and request RESYNC_REQ
+  while (heldHashes.length) guest.handlePacket(heldHashes.shift());
   while (guestInbox.length) guest.handlePacket(guestInbox.shift());
   assert.ok(hostInbox.some((p) => p[0] === 0x09), 'Guest must emit RESYNC_REQ when historical hash mismatches');
 
-  // Host handles RESYNC_REQ and replies with STATE_SYNC -> Guest snaps to Host RAM & frame 30
+  // Host handles RESYNC_REQ and replies with STATE_SYNC -> Guest snaps to Host RAM & frame 60
   while (hostInbox.length) host.handlePacket(hostInbox.shift());
   while (guestInbox.length) guest.handlePacket(guestInbox.shift());
   assert.equal(guest.frame, host.frame);
@@ -362,4 +374,55 @@ test('Host streams custom ROM over WebSocket fallback when P2P syncDc is unavail
   assert.ok(receivedRom, 'Guest must receive full ROM via WS fallback when P2P fails');
   assert.equal(receivedRom.crc32, cartHost.crc32);
   assert.deepEqual(receivedRom.bytes, rom);
+});
+
+test('NES binary snapshots preserve openBus, controller latches, and APU filter state across delayed rollback', () => {
+  const rom = createBuiltInMazeRom();
+  const nesHost = new NES();
+  const nesGuest = new NES();
+  nesHost.loadROM(rom);
+  nesGuest.loadROM(rom);
+
+  const host = new NetplayClient(nesHost);
+  const guest = new NetplayClient(nesGuest);
+  host.mySlot = 0;
+  guest.mySlot = 1;
+  host.roomJoined = true;
+  guest.roomJoined = true;
+  host.playerMask = 0x03;
+  guest.playerMask = 0x03;
+
+  // Seed non-zero openBus & controller state before snapshot
+  nesHost.bus.openBus = 0xa5;
+  nesGuest.bus.openBus = 0xa5;
+
+  const qH2G = [];
+  const qG2H = [];
+  let resyncReqCount = 0;
+  let tick = 0;
+  host.sendBytes = (pkt) => qH2G.push({ at: tick + 12, buf: new Uint8Array(pkt) });
+  guest.sendBytes = (pkt) => {
+    if (pkt[0] === NET_MSG.RESYNC_REQ) resyncReqCount++;
+    qG2H.push({ at: tick + 12, buf: new Uint8Array(pkt) });
+  };
+
+  for (; tick < 90; tick++) {
+    while (qH2G.length && qH2G[0].at <= tick) guest.handlePacket(qH2G.shift().buf);
+    while (qG2H.length && qG2H[0].at <= tick) host.handlePacket(qG2H.shift().buf);
+    const p1 = (tick >= 20 && tick < 45) ? (1 << Button.RIGHT) : 0;
+    const p2 = (tick >= 30 && tick < 55) ? (1 << Button.DOWN) : 0;
+    host.stepFrame(p1);
+    guest.stepFrame(p2);
+  }
+  for (let i = 0; i < 20; i++) {
+    while (qH2G.length) guest.handlePacket(qH2G.shift().buf);
+    while (qG2H.length) host.handlePacket(qG2H.shift().buf);
+    host.stepFrame(0);
+    guest.stepFrame(0);
+  }
+
+  assert.equal(resyncReqCount, 0, 'Delayed matching HASH packets must not trigger spurious RESYNC_REQ');
+  assert.equal(nesHost.stateHash(), nesGuest.stateHash(), 'Rollback with 12f delay must converge bit-identically');
+  assert.equal(nesHost.apu.prevIn, nesGuest.apu.prevIn, 'APU DC-filter state must stay identical across headless rollback');
+  assert.equal(nesHost.bus.openBus, nesGuest.bus.openBus, 'Bus openBus must stay identical after rollback');
 });

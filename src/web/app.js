@@ -5,26 +5,19 @@ import { createBuiltInMazeRom } from '../nes/demo-rom.js';
 import { NetplayClient } from '../nes/netplay.js';
 import { parseCheatCode } from '../nes/cheats.js';
 import { SmolStorage, formatBytes } from './storage.js';
+import {
+  NES_ACTIONS,
+  HOTKEY_ACTIONS,
+  createDefaultKeyConfig,
+  loadKeyConfig,
+  saveKeyConfig,
+  assignKeyBinding,
+  clearKeyBinding,
+  buildKeyLookup,
+  formatKeyCode,
+} from './keymap.js';
 
 const SAVE_SLOTS = [1, 2, 3, 4];
-
-const KEY_MAP = {
-  KeyZ: Button.A,
-  KeyJ: Button.A,
-  KeyX: Button.B,
-  KeyK: Button.B,
-  ShiftLeft: Button.SELECT,
-  ShiftRight: Button.SELECT,
-  Enter: Button.START,
-  ArrowUp: Button.UP,
-  KeyW: Button.UP,
-  ArrowDown: Button.DOWN,
-  KeyS: Button.DOWN,
-  ArrowLeft: Button.LEFT,
-  KeyA: Button.LEFT,
-  ArrowRight: Button.RIGHT,
-  KeyD: Button.RIGHT,
-};
 
 const $ = (id) => document.getElementById(id);
 
@@ -132,6 +125,12 @@ class EmulatorApp {
     this.virtualMask = 0;
     this.gamepadMask = [0, 0, 0, 0];
     this.localInputMask = 0;
+    this.keyConfig = loadKeyConfig();
+    this.keyLookup = buildKeyLookup(this.keyConfig);
+    this.keyMapperScope = 0;
+    this.listeningKeyBind = null;
+    this.turboKeyHeld = false;
+    this.turboBeforeHold = false;
 
     this.netplay = new NetplayClient(this.nes, {
       onStatus: (status) => this.handleNetStatus(status),
@@ -174,6 +173,7 @@ class EmulatorApp {
     this.renderRamScan();
     this.renderIncomingJoinRequests();
     this.renderNearbyRooms('wan');
+    this.renderKeyMapper();
   }
 
   autoShowTouchPad() {
@@ -393,41 +393,127 @@ class EmulatorApp {
       this.updateStatusDot();
     });
 
-    // Keyboard input
+    // Key Mapper UI
+    document.querySelectorAll('.keymap-scope-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.keyMapperScope = btn.dataset.scope === 'hotkey' ? 'hotkey' : Number(btn.dataset.scope);
+        this.listeningKeyBind = null;
+        document.querySelectorAll('.keymap-scope-btn').forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('active', active);
+          b.classList.toggle('btn-gold', active);
+          b.classList.toggle('btn-secondary', !active);
+        });
+        this.renderKeyMapper();
+      });
+    });
+
+    $('btn-reset-keymap')?.addEventListener('click', () => {
+      this.listeningKeyBind = null;
+      this.keyConfig = createDefaultKeyConfig();
+      saveKeyConfig(this.keyConfig);
+      this.keyLookup = buildKeyLookup(this.keyConfig);
+      this.keyboardMask.fill(0);
+      this.syncInputs();
+      this.renderKeyMapper();
+      this.showToast('Default key bindings restored');
+    });
+
+    // Keyboard input & live key rebinding
     window.addEventListener('keydown', (e) => {
-      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+      if (this.listeningKeyBind) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code === 'Escape') {
+          this.listeningKeyBind = null;
+          this.renderKeyMapper();
+          return;
+        }
+        if (e.repeat) return;
+        const { scope, action, slotIndex } = this.listeningKeyBind;
+        assignKeyBinding(this.keyConfig, scope, action, slotIndex, e.code);
+        saveKeyConfig(this.keyConfig);
+        this.keyLookup = buildKeyLookup(this.keyConfig);
+        this.listeningKeyBind = null;
+        this.keyboardMask.fill(0);
+        this.syncInputs();
+        this.renderKeyMapper();
+        this.showToast(`Mapped ${action} -> ${formatKeyCode(e.code)}`);
+        return;
+      }
 
-      if (e.code === 'F5') {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+
+      const hotkey = this.keyLookup.hotkeys.get(e.code);
+      if (hotkey) {
         e.preventDefault();
-        if (this.running) this.saveToSlot(1);
-        return;
-      }
-      if (e.code === 'F8') {
-        e.preventDefault();
-        if (this.running) this.loadFromSlot(1);
-        return;
-      }
-      if (e.code === 'Space' && this.running) {
-        e.preventDefault();
-        this.togglePause();
-        return;
+        if (hotkey === 'SAVE' && !e.repeat && this.running) {
+          this.saveToSlot(1);
+          return;
+        }
+        if (hotkey === 'LOAD' && !e.repeat && this.running) {
+          this.loadFromSlot(1);
+          return;
+        }
+        if (hotkey === 'PAUSE' && !e.repeat && this.running) {
+          this.togglePause();
+          return;
+        }
+        if (hotkey === 'TURBO' && !this.turboKeyHeld) {
+          this.turboKeyHeld = true;
+          this.turboBeforeHold = this.turbo;
+          this.turbo = true;
+          $('btn-turbo').textContent = '2X';
+          $('btn-turbo').classList.add('btn-gold');
+          $('hud-fps').textContent = '120 HZ';
+          return;
+        }
       }
 
-      const btn = KEY_MAP[e.code];
-      if (btn !== undefined) {
+      const binding = this.keyLookup.controls.get(e.code);
+      if (binding) {
         e.preventDefault();
-        this.keyboardMask[0] = this.setMaskBit(this.keyboardMask[0], btn, true);
+        this.keyboardMask[binding.player] = this.setMaskBit(
+          this.keyboardMask[binding.player],
+          binding.button,
+          true,
+        );
         this.syncInputs();
       }
     });
 
     window.addEventListener('keyup', (e) => {
-      const btn = KEY_MAP[e.code];
-      if (btn !== undefined) {
+      const hotkey = this.keyLookup.hotkeys.get(e.code);
+      if (hotkey === 'TURBO' && this.turboKeyHeld) {
+        this.turboKeyHeld = false;
+        this.turbo = this.turboBeforeHold;
+        $('btn-turbo').textContent = this.turbo ? '2X' : '1X';
+        $('btn-turbo').classList.toggle('btn-gold', this.turbo);
+        $('hud-fps').textContent = this.turbo ? '120 HZ' : '60 HZ';
+      }
+
+      const binding = this.keyLookup.controls.get(e.code);
+      if (binding) {
         e.preventDefault();
-        this.keyboardMask[0] = this.setMaskBit(this.keyboardMask[0], btn, false);
+        this.keyboardMask[binding.player] = this.setMaskBit(
+          this.keyboardMask[binding.player],
+          binding.button,
+          false,
+        );
         this.syncInputs();
       }
+    });
+
+    window.addEventListener('blur', () => {
+      this.keyboardMask.fill(0);
+      if (this.turboKeyHeld) {
+        this.turboKeyHeld = false;
+        this.turbo = this.turboBeforeHold;
+        $('btn-turbo').textContent = this.turbo ? '2X' : '1X';
+        $('btn-turbo').classList.toggle('btn-gold', this.turbo);
+        $('hud-fps').textContent = this.turbo ? '120 HZ' : '60 HZ';
+      }
+      this.syncInputs();
     });
 
     // Virtual Gamepad: Multi-touch D-Pad thumb-slide + A/B/Select/Start + mouse support
@@ -1774,6 +1860,81 @@ class EmulatorApp {
       more.className = 'muted';
       more.textContent = `SHOWING ${limit} OF ${total} — FILTER MORE TO NARROW DOWN.`;
       resultsEl.appendChild(more);
+    }
+  }
+
+  renderKeyMapper() {
+    const listEl = $('keymap-list');
+    const hintEl = $('keymap-hint');
+    if (!listEl) return;
+
+    const scope = this.keyMapperScope;
+    const isHotkey = scope === 'hotkey';
+    const actions = isHotkey ? HOTKEY_ACTIONS : NES_ACTIONS;
+    const mapObj = isHotkey ? this.keyConfig.hotkeys : this.keyConfig.players[scope];
+
+    if (hintEl) {
+      if (this.listeningKeyBind) {
+        hintEl.textContent = 'PRESS ANY KEY TO BIND (ESC TO CANCEL)...';
+      } else if (scope === 1) {
+        hintEl.textContent = 'LOCAL PLAYER 2 KEYS — CLICK A SLOT TO BIND, RIGHT-CLICK TO CLEAR.';
+      } else {
+        hintEl.textContent = 'CLICK A SLOT THEN PRESS ANY KEY (RIGHT-CLICK TO CLEAR).';
+      }
+    }
+
+    listEl.innerHTML = '';
+    for (const item of actions) {
+      const pair = mapObj[item.key] || [null, null];
+      const row = document.createElement('div');
+      row.className = 'keymap-row';
+
+      const label = document.createElement('span');
+      label.textContent = item.label;
+
+      const slots = document.createElement('div');
+      slots.className = 'keymap-slots';
+
+      for (let slotIndex = 0; slotIndex < 2; slotIndex++) {
+        const code = pair[slotIndex];
+        const isListening =
+          this.listeningKeyBind &&
+          this.listeningKeyBind.scope === scope &&
+          this.listeningKeyBind.action === item.key &&
+          this.listeningKeyBind.slotIndex === slotIndex;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'keybind-btn';
+        if (!code && !isListening) btn.classList.add('empty');
+        if (isListening) btn.classList.add('listening');
+        btn.textContent = isListening ? 'PRESS...' : formatKeyCode(code);
+        btn.title = code
+          ? `${item.label} (${code}) — click to rebind, right-click to clear`
+          : `${item.label} — click to bind key`;
+
+        btn.addEventListener('click', () => {
+          this.listeningKeyBind = isListening ? null : { scope, action: item.key, slotIndex };
+          this.renderKeyMapper();
+        });
+
+        btn.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          clearKeyBinding(this.keyConfig, scope, item.key, slotIndex);
+          saveKeyConfig(this.keyConfig);
+          this.keyLookup = buildKeyLookup(this.keyConfig);
+          this.listeningKeyBind = null;
+          this.keyboardMask.fill(0);
+          this.syncInputs();
+          this.renderKeyMapper();
+          this.showToast(`Cleared ${item.label} slot ${slotIndex + 1}`);
+        });
+
+        slots.appendChild(btn);
+      }
+
+      row.append(label, slots);
+      listEl.appendChild(row);
     }
   }
 }
