@@ -41,6 +41,9 @@ const (
 	MsgCheckpoint byte = 0x0A
 	MsgSignal     byte = 0x0B
 	MsgJoinReq    byte = 0x0D
+	MsgRomReq     byte = 0x0E
+	MsgRomMeta    byte = 0x0F
+	MsgRomChunk   byte = 0x10
 )
 
 const (
@@ -759,6 +762,37 @@ func (c *Client) handleMessage(msg []byte) {
 		target := c.room.players[toSlot]
 		c.room.mu.Unlock()
 		if target != nil {
+			target.enqueue(out)
+		}
+
+	case MsgRomReq:
+		// [0x0E][fromSlot] -> forwarded to room authority
+		if len(msg) < 1 || len(msg) > 2 {
+			return
+		}
+		c.room.mu.Lock()
+		auth := c.room.players[c.room.AuthoritySlot]
+		c.room.mu.Unlock()
+		if auth != nil && auth != c {
+			auth.enqueue([]byte{MsgRomReq, byte(c.slot)})
+		}
+
+	case MsgRomMeta, MsgRomChunk:
+		// [0x0F/0x10][toSlot][...] -> ephemeral P2P fallback relay from authority only (never persisted)
+		if len(msg) < 6 || len(msg) > MaxWSFrameBytes {
+			return
+		}
+		toSlot := int(msg[1])
+		if toSlot < 0 || toSlot >= MaxPlayersPerRoom || toSlot == c.slot {
+			return
+		}
+		c.room.mu.Lock()
+		isAuth := c.slot == c.room.AuthoritySlot
+		target := c.room.players[toSlot]
+		c.room.mu.Unlock()
+		if isAuth && target != nil {
+			out := make([]byte, len(msg))
+			copy(out, msg)
 			target.enqueue(out)
 		}
 	}

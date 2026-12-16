@@ -334,3 +334,32 @@ test('Host streams custom ROM chunks directly over P2P syncDc and Guest verifies
   assert.equal(receivedRom.bytes.length, rom.length);
   assert.deepEqual(receivedRom.bytes, rom);
 });
+
+test('Host streams custom ROM over WebSocket fallback when P2P syncDc is unavailable', () => {
+  const rom = createBuiltInMazeRom();
+  const nesHost = new NES();
+  const cartHost = nesHost.loadROM(rom);
+  const host = new NetplayClient(nesHost);
+  host.setLocalRom(rom, 'Fallback ROM', cartHost.crc32);
+
+  let receivedRom = null;
+  const nesGuest = new NES();
+  const guest = new NetplayClient(nesGuest, {
+    onRomReceived: (info) => { receivedRom = info; },
+  });
+
+  // No WebRTC peers -> simulate WebSocket relay path directly
+  host.sendBytes = (pkt) => guest.handlePacket(new Uint8Array(pkt), null);
+  guest.sendBytes = (pkt) => host.handlePacket(new Uint8Array(pkt), null);
+
+  const crcBytes = new TextEncoder().encode(cartHost.crc32);
+  host.handlePacket(new Uint8Array([0x04, 0, 0x03, 0, 0, ...crcBytes]));
+  guest.handlePacket(new Uint8Array([0x04, 1, 0x03, 0, 0, ...crcBytes]));
+
+  // Guest triggers WS ROM_REQ (same packet the 1.2s fallback timer emits)
+  guest.sendBytes(new Uint8Array([NET_MSG.ROM_REQ, guest.mySlot]));
+
+  assert.ok(receivedRom, 'Guest must receive full ROM via WS fallback when P2P fails');
+  assert.equal(receivedRom.crc32, cartHost.crc32);
+  assert.deepEqual(receivedRom.bytes, rom);
+});

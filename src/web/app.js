@@ -143,6 +143,10 @@ class EmulatorApp {
       },
       onJoinRequest: (req) => this.handleIncomingJoinRequest(req),
       onRomReceived: (rom) => this.handleP2PRomReceived(rom),
+      onRomProgress: (rx, total) => {
+        const pct = total > 0 ? Math.min(100, Math.round((rx / total) * 100)) : 0;
+        $('net-state').textContent = `SYNCING ROM ${pct}%`;
+      },
     });
     this.currentRoomCode = '';
     this.currentRoomToken = '';

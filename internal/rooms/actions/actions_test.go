@@ -400,4 +400,44 @@ func TestSameNetworkDiscoveryAndJoinApprovalFlow(t *testing.T) {
 	if stat.Status != "approved" || stat.Token != created.Token {
 		t.Fatalf("expected approved with token, got %+v", stat)
 	}
+
+	// 5. Guest with pending ROM requests ROM via MsgRomReq and receives MsgRomMeta + MsgRomChunk
+	cGuest, brGuest := dialTestWS(t, srv.URL+"/ws?room="+created.Code+"&t="+created.Token+"&crc=pending&pk=romguest11111")
+	defer cGuest.Close()
+	_ = readServerBinary(t, brGuest) // ROOM_INFO
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for tries := 0; tries < 5; tries++ {
+		p := readServerBinary(t, br1)
+		if p[0] == repository.MsgResyncReq {
+			break
+		}
+	}
+
+	writeClientMaskedBinary(t, cGuest, []byte{repository.MsgRomReq, 0})
+	var gotReq []byte
+	for tries := 0; tries < 5; tries++ {
+		p := readServerBinary(t, br1)
+		if p[0] == repository.MsgRomReq {
+			gotReq = p
+			break
+		}
+	}
+	if len(gotReq) != 2 || gotReq[1] != 1 {
+		t.Fatalf("expected MsgRomReq with slot=1 at host, got %v", gotReq)
+	}
+
+	meta := append([]byte{repository.MsgRomMeta, 1, 16, 0, 0, 0}, []byte("cafe1234Mario")...)
+	writeClientMaskedBinary(t, c1, meta)
+	_ = cGuest.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var gotMeta []byte
+	for tries := 0; tries < 5; tries++ {
+		p := readServerBinary(t, brGuest)
+		if p[0] == repository.MsgRomMeta {
+			gotMeta = p
+			break
+		}
+	}
+	if gotMeta == nil || string(gotMeta[6:]) != "cafe1234Mario" {
+		t.Fatalf("guest did not receive MsgRomMeta: %v", gotMeta)
+	}
 }
