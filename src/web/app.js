@@ -166,6 +166,9 @@ class EmulatorApp {
     this.tvModeHost = false;
     this.padPingTimer = null;
     this.lastNetStatus = 'disconnected';
+    this.hapticsEnabled = (() => {
+      try { return localStorage.getItem('nes-web-haptics') !== '0'; } catch { return true; }
+    })();
     this.currentRoomCode = '';
     this.currentRoomToken = '';
     this.currentHostToken = '';
@@ -375,6 +378,8 @@ class EmulatorApp {
     $('btn-leave-room').addEventListener('click', () => this.leaveRoom());
     $('btn-copy-invite').addEventListener('click', () => this.copyInviteLink());
     $('btn-copy-pad-link')?.addEventListener('click', () => this.copyPadInviteLink());
+    $('btn-pad-vib')?.addEventListener('click', () => this.togglePhonePadHaptics());
+    this.updatePhonePadVibButton();
     $('btn-pad-full')?.addEventListener('click', () => this.togglePhonePadFullscreen());
     $('btn-exit-phone-pad')?.addEventListener('click', () => this.exitPhonePadMode());
 
@@ -595,11 +600,133 @@ class EmulatorApp {
     };
     const dirBits = (1 << Button.UP) | (1 << Button.DOWN) | (1 << Button.LEFT) | (1 << Button.RIGHT);
 
-    const pulseHaptic = () => {
+    const pulseHaptic = (pattern = 8) => {
+      if (!this.hapticsEnabled) return;
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        try { navigator.vibrate(6); } catch {}
+        try { navigator.vibrate(pattern); } catch {}
       }
     };
+
+    // 360-degree Circular Thumbstick for Mobile Phone Pad Mode
+    const joyPadEl = $('joy-pad');
+    const joyRingEl = joyPadEl?.querySelector('.joy-ring');
+    const joyThumbEl = $('joy-thumb');
+    const joyDirs = joyRingEl
+      ? {
+          UP: joyRingEl.querySelector('[data-dir="UP"]'),
+          DOWN: joyRingEl.querySelector('[data-dir="DOWN"]'),
+          LEFT: joyRingEl.querySelector('[data-dir="LEFT"]'),
+          RIGHT: joyRingEl.querySelector('[data-dir="RIGHT"]'),
+        }
+      : {};
+    let activeJoyTouchId = null;
+
+    const applyJoyCoords = (clientX, clientY) => {
+      if (!joyRingEl || !joyThumbEl) return;
+      const rect = joyRingEl.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      const radius = rect.width * 0.5;
+      const maxTravel = rect.width * 0.28;
+      const scale = dist > maxTravel && dist > 0 ? maxTravel / dist : 1;
+      joyThumbEl.style.transform = `translate3d(${(dx * scale).toFixed(1)}px, ${(dy * scale).toFixed(1)}px, 0)`;
+
+      const deadzone = radius * 0.20;
+      let up = false;
+      let down = false;
+      let left = false;
+      let right = false;
+      if (dist >= deadzone) {
+        const deg = Math.atan2(dy, dx) * (180 / Math.PI);
+        right = deg >= -67.5 && deg <= 67.5;
+        down = deg >= 22.5 && deg <= 157.5;
+        left = deg >= 112.5 || deg <= -112.5;
+        up = deg >= -157.5 && deg <= -22.5;
+      }
+
+      const prevDir = this.virtualMask & dirBits;
+      let nextDir = 0;
+      if (up) nextDir |= (1 << Button.UP);
+      if (down) nextDir |= (1 << Button.DOWN);
+      if (left) nextDir |= (1 << Button.LEFT);
+      if (right) nextDir |= (1 << Button.RIGHT);
+
+      joyRingEl.classList.toggle('active', nextDir !== 0);
+      joyDirs.UP?.classList.toggle('active', up);
+      joyDirs.DOWN?.classList.toggle('active', down);
+      joyDirs.LEFT?.classList.toggle('active', left);
+      joyDirs.RIGHT?.classList.toggle('active', right);
+
+      if (nextDir === prevDir) return;
+      if (nextDir !== 0) pulseHaptic(7);
+      this.virtualMask = (this.virtualMask & ~dirBits) | nextDir;
+      this.syncInputs();
+    };
+
+    const clearJoy = () => {
+      activeJoyTouchId = null;
+      if (joyRingEl) joyRingEl.classList.remove('active');
+      if (joyThumbEl) joyThumbEl.style.transform = 'translate3d(0px, 0px, 0px)';
+      Object.values(joyDirs).forEach((el) => el?.classList.remove('active'));
+      if ((this.virtualMask & dirBits) === 0) return;
+      this.virtualMask &= ~dirBits;
+      this.syncInputs();
+    };
+
+    if (joyPadEl && joyRingEl) {
+      joyPadEl.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        if (activeJoyTouchId === null) {
+          const rect = joyRingEl.getBoundingClientRect();
+          const t = Array.from(e.changedTouches).find(
+            (pt) =>
+              pt.clientX >= rect.left - 48 &&
+              pt.clientX <= rect.right + 48 &&
+              pt.clientY >= rect.top - 48 &&
+              pt.clientY <= rect.bottom + 48
+          ) || e.changedTouches[0];
+          if (t) {
+            activeJoyTouchId = t.identifier;
+            applyJoyCoords(t.clientX, t.clientY);
+          }
+        }
+      }, { passive: false });
+
+      joyPadEl.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (activeJoyTouchId === null) return;
+        const t = Array.from(e.touches).find((pt) => pt.identifier === activeJoyTouchId);
+        if (t) applyJoyCoords(t.clientX, t.clientY);
+      }, { passive: false });
+
+      const endJoyTouch = (e) => {
+        e.preventDefault();
+        if (activeJoyTouchId === null) return;
+        const stillDown = Array.from(e.touches).some((pt) => pt.identifier === activeJoyTouchId);
+        if (!stillDown) clearJoy();
+      };
+      joyPadEl.addEventListener('touchend', endJoyTouch, { passive: false });
+      joyPadEl.addEventListener('touchcancel', endJoyTouch, { passive: false });
+
+      let joyMouseDown = false;
+      joyPadEl.addEventListener('mousedown', (e) => {
+        joyMouseDown = true;
+        applyJoyCoords(e.clientX, e.clientY);
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (joyMouseDown) applyJoyCoords(e.clientX, e.clientY);
+      });
+      window.addEventListener('mouseup', () => {
+        if (joyMouseDown) {
+          joyMouseDown = false;
+          clearJoy();
+        }
+      });
+    }
 
     const applyDpadCoords = (clientX, clientY) => {
       const rect = dpadEl.getBoundingClientRect();
@@ -678,7 +805,7 @@ class EmulatorApp {
     vpadEl.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
     vpadEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Multi-touch B / A thumb-roll & bridge zone (hold B and roll thumb onto A seamlessly)
+    // Multi-touch FIRE (B) / JUMP (A) with diagonal thumb-roll bridge
     const abZone = document.querySelector('#virtual-pad .ab-btns');
     const bBtnEl = abZone.querySelector('[data-btn="B"]');
     const aBtnEl = abZone.querySelector('[data-btn="A"]');
@@ -688,30 +815,41 @@ class EmulatorApp {
       e.preventDefault();
       const bRect = bBtnEl.getBoundingClientRect();
       const aRect = aBtnEl.getBoundingClientRect();
-      const outer = 18;
-      // Extend inner edges so the bridge between B and A engages both seamlessly on thumb-roll
-      const midRight = Math.max(bRect.right + 12, (bRect.right + aRect.left) / 2 + 8);
-      const midLeft = Math.min(aRect.left - 12, (bRect.right + aRect.left) / 2 - 8);
+      const bx = bRect.left + bRect.width / 2;
+      const by = bRect.top + bRect.height / 2;
+      const ax = aRect.left + aRect.width / 2;
+      const ay = aRect.top + aRect.height / 2;
+      const bRad = bRect.width * 0.5 + 20;
+      const aRad = aRect.width * 0.5 + 20;
+      const vx = ax - bx;
+      const vy = ay - by;
+      const segLenSq = vx * vx + vy * vy || 1;
+      const bridgeHalfWidth = Math.min(bRect.width, aRect.width) * 0.42;
+
       let hitB = false;
       let hitA = false;
       for (const t of e.touches) {
-        if (
-          t.clientX >= bRect.left - outer && t.clientX <= midRight &&
-          t.clientY >= bRect.top - outer && t.clientY <= bRect.bottom + outer
-        ) {
-          hitB = true;
-        }
-        if (
-          t.clientX >= midLeft && t.clientX <= aRect.right + outer &&
-          t.clientY >= aRect.top - outer && t.clientY <= aRect.bottom + outer
-        ) {
-          hitA = true;
+        const dB = Math.hypot(t.clientX - bx, t.clientY - by);
+        const dA = Math.hypot(t.clientX - ax, t.clientY - ay);
+        if (dB <= bRad) hitB = true;
+        if (dA <= aRad) hitA = true;
+        // Diagonal corridor between FIRE and JUMP engages both simultaneously when rolling thumb
+        const proj = ((t.clientX - bx) * vx + (t.clientY - by) * vy) / segLenSq;
+        if (proj >= 0.22 && proj <= 0.78) {
+          const px = bx + proj * vx;
+          const py = by + proj * vy;
+          if (Math.hypot(t.clientX - px, t.clientY - py) <= bridgeHalfWidth) {
+            hitB = true;
+            hitA = true;
+          }
         }
       }
       const prevAb = this.virtualMask & abBits;
       const nextAb = (hitA ? (1 << Button.A) : 0) | (hitB ? (1 << Button.B) : 0);
       if (nextAb === prevAb) return;
-      if ((nextAb & ~prevAb) !== 0) pulseHaptic();
+      const added = nextAb & ~prevAb;
+      if (added & (1 << Button.A)) pulseHaptic([12, 14, 8]);
+      else if (added & (1 << Button.B)) pulseHaptic(14);
       this.virtualMask = (this.virtualMask & ~abBits) | nextAb;
       bBtnEl.classList.toggle('active', hitB);
       aBtnEl.classList.toggle('active', hitA);
@@ -1069,6 +1207,25 @@ class EmulatorApp {
     badge.textContent = `PLAYER ${pNum}`;
     badge.classList.toggle('is-p2', pNum === 2);
     badge.classList.toggle('is-p3', pNum >= 3);
+    document.body.dataset.padPlayer = String(pNum);
+  }
+
+  updatePhonePadVibButton() {
+    const btn = $('btn-pad-vib');
+    if (!btn) return;
+    btn.textContent = this.hapticsEnabled ? 'VIB ON' : 'VIB OFF';
+    btn.classList.toggle('btn-gold', this.hapticsEnabled);
+    btn.classList.toggle('btn-secondary', !this.hapticsEnabled);
+  }
+
+  togglePhonePadHaptics() {
+    this.hapticsEnabled = !this.hapticsEnabled;
+    try { localStorage.setItem('nes-web-haptics', this.hapticsEnabled ? '1' : '0'); } catch {}
+    this.updatePhonePadVibButton();
+    if (this.hapticsEnabled && typeof navigator !== 'undefined' && navigator.vibrate) {
+      try { navigator.vibrate(15); } catch {}
+    }
+    this.showToast(this.hapticsEnabled ? 'Vibration haptics ON' : 'Vibration haptics OFF');
   }
 
   enterPhonePadMode(roomCode) {

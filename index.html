@@ -113,10 +113,11 @@
             </div>
           </div>
 
-          <!-- Classic NES Faceplate Virtual Controller -->
+          <!-- Classic NES Faceplate / Ergonomic Mobile Pad -->
           <div class="phone-pad-hud hidden" id="phone-pad-hud">
             <span class="pad-player-badge" id="phone-pad-player">P1</span>
             <span class="phone-pad-status" id="phone-pad-status">CONNECTING...</span>
+            <button type="button" class="btn btn-xs btn-gold" id="btn-pad-vib" title="Toggle controller vibration">VIB ON</button>
             <button type="button" class="btn btn-xs btn-secondary" id="btn-pad-full" title="Fullscreen Landscape">⛶</button>
             <button type="button" class="btn btn-xs btn-danger" id="btn-exit-phone-pad" title="Disconnect remote controller">✕</button>
           </div>
@@ -128,6 +129,18 @@
               <button class="pad-btn right" data-btn="RIGHT">▶</button>
               <button class="pad-btn down" data-btn="DOWN">▼</button>
             </div>
+            <div class="joy-pad" id="joy-pad" aria-label="Move Joystick">
+              <div class="joy-ring">
+                <span class="joy-dir up" data-dir="UP">▲</span>
+                <span class="joy-dir right" data-dir="RIGHT">▶</span>
+                <span class="joy-dir down" data-dir="DOWN">▼</span>
+                <span class="joy-dir left" data-dir="LEFT">◀</span>
+                <div class="joy-cross"></div>
+                <div class="joy-thumb" id="joy-thumb">
+                  <div class="joy-core"></div>
+                </div>
+              </div>
+            </div>
             <div class="mid-panel">
               <div class="mid-stripe"></div>
               <div class="mid-btns">
@@ -137,13 +150,19 @@
               <div class="mid-stripe"></div>
             </div>
             <div class="ab-btns">
-              <div class="ab-slot">
-                <button class="round-btn" data-btn="B">B</button>
-                <span>B</span>
+              <div class="ab-slot ab-fire">
+                <button class="round-btn btn-fire" data-btn="B">
+                  <span class="btn-glyph">B</span>
+                  <span class="btn-sub">FIRE</span>
+                </button>
+                <span class="ab-caption">B</span>
               </div>
-              <div class="ab-slot">
-                <button class="round-btn" data-btn="A">A</button>
-                <span>A</span>
+              <div class="ab-slot ab-jump">
+                <button class="round-btn btn-jump" data-btn="A">
+                  <span class="btn-glyph">A</span>
+                  <span class="btn-sub">JUMP</span>
+                </button>
+                <span class="ab-caption">A</span>
               </div>
             </div>
           </div>
