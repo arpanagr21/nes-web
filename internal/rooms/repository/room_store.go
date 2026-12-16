@@ -78,13 +78,15 @@ type JoinRequest struct {
 }
 
 type Client struct {
-	store     *RoomStore
-	room      *Room
-	slot      int
-	playerKey string
-	ws        *ws.Conn
-	send      chan []byte
-	closeOnce sync.Once
+	store          *RoomStore
+	room           *Room
+	slot           int
+	playerKey      string
+	ws             *ws.Conn
+	send           chan []byte
+	closeOnce      sync.Once
+	lastLoggedMask byte
+	hasLoggedPad   bool
 }
 
 func (c *Client) enqueue(msg []byte) bool {
@@ -584,7 +586,7 @@ func (s *RoomStore) ServeClient(room *Room, conn *ws.Conn, rawPlayerKey, hostTok
 	}
 	room.mu.Unlock()
 
-	slog.Info("ws client joined", "room", room.Code, "slot", assigned, "pk", playerKey, "isHost", isHost, "replacedOld", staleOld != nil)
+	slog.Info("ws client joined", "room", room.Code, "slot", assigned, "pk", playerKey, "isHost", isHost, "tvOnly", room.TvOnly, "lockedPort", room.lockedPadPortLocked(assigned), "replacedOld", staleOld != nil)
 
 	if staleOld != nil {
 		slog.Info("ws closing superseded connection", "room", room.Code, "slot", assigned, "pk", playerKey)
@@ -836,8 +838,14 @@ func (c *Client) handleMessage(msg []byte) {
 		}
 		c.room.mu.Lock()
 		lockedPort := c.room.lockedPadPortLocked(c.slot)
+		tvOnly := c.room.TvOnly
 		auth := c.room.players[c.room.AuthoritySlot]
 		c.room.mu.Unlock()
+		if !c.hasLoggedPad || c.lastLoggedMask != msg[2] {
+			c.hasLoggedPad = true
+			c.lastLoggedMask = msg[2]
+			slog.Info("ws pad input", "room", c.room.Code, "slot", c.slot, "lockedPort", lockedPort, "tvOnly", tvOnly, "mask", msg[2], "hasAuth", auth != nil && auth != c)
+		}
 		if auth != nil && auth != c {
 			auth.enqueue([]byte{MsgPadInput, byte((lockedPort&0x03)<<2) | byte(c.slot&0x03), msg[2]})
 		}

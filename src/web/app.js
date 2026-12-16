@@ -227,6 +227,7 @@ class EmulatorApp {
     this.localInputMask = p1;
     if (this.netplay.controllerOnly) {
       this.netplay.sendPadMask(p1);
+      this.updatePhonePadHudStatus();
       return;
     }
     if (this.netplay.isActive() && !this.netplay.tvMode) {
@@ -989,7 +990,8 @@ class EmulatorApp {
         ? 'DIRECT P2P'
         : 'CLOUD RELAY';
     const pingPart = this.netplay.rttMs > 0 ? ` • ${this.netplay.rttMs} MS` : '';
-    el.textContent = `${modeTag}${pingPart}`;
+    const maskTag = this.virtualMask ? ` • TX:${this.virtualMask.toString(16).toUpperCase()}` : '';
+    el.textContent = `${modeTag}${pingPart}${maskTag}`;
   }
 
   exitPhonePadMode() {
@@ -1634,9 +1636,12 @@ class EmulatorApp {
         if (this.netplay.connected) {
           const effDelay = this.netplay.getEffectiveInputDelay();
           const trLabel = this.netplay.isLocalWifiP2P() ? 'WI-FI P2P' : this.netplay.getTransportLabel();
+          const p1m = this.nes.controller1.state;
+          const p2m = this.nes.controller2.state;
+          const rxTag = (p1m || p2m) ? ` • P1:${p1m.toString(16).toUpperCase()} P2:${p2m.toString(16).toUpperCase()}` : '';
           $('net-ping').textContent = this.netplay.tvMode
-            ? `${this.netplay.rttMs} MS • ${trLabel} • TV PADS`
-            : `${this.netplay.rttMs} MS • ${trLabel} • D${effDelay} • ${this.netplay.rollbackCount} RB`;
+            ? `${this.netplay.rttMs} MS • ${trLabel} • TV PADS${rxTag}`
+            : `${this.netplay.rttMs} MS • ${trLabel} • D${effDelay} • ${this.netplay.rollbackCount} RB${rxTag}`;
         }
         if (this.inspectorOpen) this.updateInspector();
         this.frameCounterForSram++;
