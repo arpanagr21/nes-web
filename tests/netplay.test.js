@@ -685,3 +685,101 @@ test('NetplayClient queues early signals before ROOM_INFO, detects LAN via syncD
     else globalThis.RTCPeerConnection = origRTCPeer;
   }
 });
+
+test('netplay reconcilePeers avoids reset glare and unlockLanIp safely triggers LAN renegotiation', async () => {
+  const nes = new NES();
+  nes.loadROM(createBuiltInMazeRom());
+  nes.reset();
+
+  const origRTCPeer = globalThis.RTCPeerConnection;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  globalThis.RTCPeerConnection = class MockRTC {
+    constructor() { this.connectionState = 'new'; }
+    createDataChannel() { return { readyState: 'connecting', close() {} }; }
+    createOffer() { return Promise.resolve({ type: 'offer', sdp: 'v=0' }); }
+    setLocalDescription() { return Promise.resolve(); }
+    close() { this.connectionState = 'closed'; }
+  };
+
+  const client = new NetplayClient(nes);
+  try {
+    const signals = [];
+    client.sendSignal = (to, payload) => signals.push({ to, payload });
+    client.connected = true;
+    client.roomJoined = true;
+
+    // Responder (mySlot=1 > target=0) does NOT reset a stalled peer in reconcilePeers()
+    client.mySlot = 1;
+    client.playerMask = 0x03;
+    client.peers.set(0, {
+      pc: { close() {} },
+      dc: { readyState: 'connecting', close() {} },
+      syncDc: { readyState: 'connecting', close() {} },
+      createdAt: Date.now() - 12000,
+    });
+    client.reconcilePeers();
+    assert.equal(signals.length, 0);
+
+    // Initiator (mySlot=0 < target=1) waits >= 9000ms before resetting, ignoring fresh resetPeer glare
+    client.peers.clear();
+    client.mySlot = 0;
+    const freshCreatedAt = Date.now() - 200;
+    const freshPeer = {
+      pc: { close() {} },
+      dc: { readyState: 'connecting', close() {} },
+      syncDc: { readyState: 'connecting', close() {} },
+      createdAt: freshCreatedAt,
+    };
+    client.peers.set(1, freshPeer);
+    await client.handleSignal(1, new TextEncoder().encode(JSON.stringify({ resetPeer: true })));
+    assert.equal(client.peers.get(1), freshPeer);
+
+    client.reconcilePeers();
+    assert.equal(signals.length, 0);
+
+    freshPeer.createdAt = Date.now() - 9500;
+    client.reconcilePeers();
+    assert.equal(signals.some((s) => s.to === 1 && s.payload.resetPeer), true);
+
+    // unlockLanIp({ silent: true }) never calls getUserMedia when permission is 'prompt'
+    let gumCalls = 0;
+    let stoppedTracks = 0;
+    let permState = 'prompt';
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        permissions: { query: async () => ({ state: permState }) },
+        mediaDevices: {
+          getUserMedia: async () => {
+            gumCalls++;
+            return { getTracks: () => [{ stop: () => { stoppedTracks++; } }] };
+          },
+        },
+      },
+    });
+    assert.equal(await client.unlockLanIp({ silent: true }), false);
+    assert.equal(gumCalls, 0);
+
+    // Once 'granted', unlockLanIp({ silent: true }) acquires & immediately stops tracks and renegotiates WAN peers
+    permState = 'granted';
+    client.peers.set(1, {
+      pc: { close() {} },
+      dc: { readyState: 'open', close() {} },
+      syncDc: { readyState: 'open', close() {} },
+      transportKind: 'wan',
+      createdAt: Date.now() - 5000,
+    });
+    const beforeUnlockSignals = signals.length;
+    assert.equal(await client.unlockLanIp({ silent: true }), true);
+    assert.equal(gumCalls, 1);
+    assert.equal(stoppedTracks, 1);
+    assert.equal(client.lanIpUnlocked, true);
+    assert.equal(signals.slice(beforeUnlockSignals).some((s) => s.to === 1 && s.payload.resetPeer), true);
+  } finally {
+    client.closeAllPeers();
+    if (origRTCPeer === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = origRTCPeer;
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+    else delete globalThis.navigator;
+  }
+});

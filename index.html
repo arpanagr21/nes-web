@@ -117,6 +117,7 @@
           <div class="phone-pad-hud hidden" id="phone-pad-hud">
             <span class="pad-player-badge" id="phone-pad-player">P1</span>
             <span class="phone-pad-status" id="phone-pad-status">CONNECTING...</span>
+            <button type="button" class="btn btn-xs btn-gold hidden" id="btn-unlock-lan" title="Unlock direct same-Wi-Fi P2P (1ms LAN)">⚡ WI-FI LAN</button>
             <button type="button" class="btn btn-xs btn-gold" id="btn-pad-vib" title="Toggle controller vibration">VIB ON</button>
             <button type="button" class="btn btn-xs btn-secondary" id="btn-pad-full" title="Fullscreen Landscape">⛶</button>
             <button type="button" class="btn btn-xs btn-danger" id="btn-exit-phone-pad" title="Disconnect remote controller">✕</button>
@@ -329,6 +330,7 @@
               <div class="net-stat-row"><span>STATUS</span><strong id="net-state">OFFLINE</strong></div>
               <div class="net-stat-row"><span>YOUR SLOT</span><strong id="net-slot">-</strong></div>
               <div class="net-stat-row"><span>PING / RB</span><strong id="net-ping">-</strong></div>
+              <div class="net-stat-row hidden" id="net-lan-row"><span>SAME WI-FI P2P</span><button type="button" class="btn btn-xs btn-gold" id="btn-net-unlock-lan" title="Switch same-Wi-Fi play from Cloud Relay to 1ms Direct LAN">⚡ SWITCH TO LAN</button></div>
               <div class="net-players" id="net-players">
                 <span class="p-badge">P1</span>
                 <span class="p-badge">P2</span>

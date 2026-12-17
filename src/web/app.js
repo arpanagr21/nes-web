@@ -387,6 +387,8 @@ class EmulatorApp {
     this.updatePhonePadVibButton();
     $('btn-pad-full')?.addEventListener('click', () => this.togglePhonePadFullscreen());
     $('btn-exit-phone-pad')?.addEventListener('click', () => this.exitPhonePadMode());
+    $('btn-unlock-lan')?.addEventListener('click', () => this.unlockLanP2P());
+    $('btn-net-unlock-lan')?.addEventListener('click', () => this.unlockLanP2P());
 
     // Video & low-latency display options
     $('chk-crt').addEventListener('change', (e) => {
@@ -1250,7 +1252,30 @@ class EmulatorApp {
     this.padPingTimer = setInterval(() => this.updatePhonePadHudStatus(), 400);
   }
 
+  updateLanUnlockUi() {
+    const show = Boolean(
+      this.netplay.connected &&
+      this.netplay.roomJoined &&
+      !this.netplay.isLocalWifiP2P() &&
+      !this.netplay.lanIpUnlocked
+    );
+    $('btn-unlock-lan')?.classList.toggle('hidden', !show || !this.phonePadMode);
+    $('net-lan-row')?.classList.toggle('hidden', !show || this.phonePadMode);
+  }
+
+  async unlockLanP2P() {
+    const ok = await this.netplay.unlockLanIp({ silent: false });
+    this.updateLanUnlockUi();
+    this.updatePhonePadHudStatus();
+    if (ok) {
+      this.showToast('Local Wi-Fi P2P unlocked — switching to 1ms LAN!');
+    } else {
+      this.showToast('Allow the brief mic check once (never recorded) so Chrome shares Wi-Fi LAN IPs.');
+    }
+  }
+
   updatePhonePadHudStatus() {
+    this.updateLanUnlockUi();
     const el = $('phone-pad-status');
     if (!el || !this.phonePadMode) return;
     if (!this.netplay.connected) {
@@ -1728,6 +1753,7 @@ class EmulatorApp {
       $('net-slot').textContent = `PLAYER ${this.phonePadPort + 1}`;
       this.updatePhonePadHudStatus();
       this.renderNetPlayers(playerMask, mySlot, activeTvOnly);
+    this.updateLanUnlockUi();
       return;
     }
     const waitingRom = !isAuth && roomCrc && this.currentCrc !== roomCrc;
@@ -1745,6 +1771,7 @@ class EmulatorApp {
       $('chk-net-tvonly').disabled = !isAuth;
     }
     this.renderNetPlayers(playerMask, mySlot, activeTvOnly);
+    this.updateLanUnlockUi();
     if (waitingRom) {
       this.storage.getRom(roomCrc).then(async (stored) => {
         if (stored?.bytes && this.currentCrc !== roomCrc) {
@@ -1947,6 +1974,7 @@ class EmulatorApp {
           $('net-ping').textContent = this.netplay.tvMode
             ? `${this.netplay.rttMs} MS • ${trLabel} • TV PADS${rxTag}`
             : `${this.netplay.rttMs} MS • ${trLabel} • D${effDelay} • ${this.netplay.rollbackCount} RB${rxTag}`;
+          this.updateLanUnlockUi();
         }
         if (this.inspectorOpen) this.updateInspector();
         this.frameCounterForSram++;

@@ -156,6 +156,8 @@ export class NetplayClient {
     this.queuedSignals = [];
     this.lastTransportTag = '';
     this.lastNetworkResetAt = 0;
+    this.lanIpUnlocked = false;
+    this.lanUnlockPromise = null;
     this.textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
     this.textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
 
@@ -581,6 +583,7 @@ export class NetplayClient {
         if (!firstJoin) {
           this.renegotiateNonLanPeers('ws-rejoin');
         }
+        void this.unlockLanIp({ silent: true });
         this.syncWebRTCPeers();
         this.flushQueuedSignals();
         this.scheduleRomFetchIfNeeded();
@@ -1273,8 +1276,45 @@ export class NetplayClient {
     }
   }
 
+  async unlockLanIp({ silent = false } = {}) {
+    if (this.lanIpUnlocked) return true;
+    if (this.lanUnlockPromise) return this.lanUnlockPromise;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return false;
+
+    const run = async () => {
+      try {
+        if (silent) {
+          if (!navigator.permissions?.query) return false;
+          const perm = await navigator.permissions.query({ name: 'microphone' });
+          if (perm?.state !== 'granted') return false;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        try {
+          stream?.getTracks?.().forEach((track) => {
+            try { track.stop(); } catch {}
+          });
+        } catch {}
+        this.lanIpUnlocked = true;
+        if (this.connected && this.roomJoined) {
+          this.renegotiateNonLanPeers('lan-ip-unlocked');
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this.lanUnlockPromise = null;
+      }
+    };
+
+    this.lanUnlockPromise = run();
+    return this.lanUnlockPromise;
+  }
+
   renegotiateNonLanPeers(reason = 'reprobe') {
     if (!this.roomJoined || this.manualDisconnect || typeof RTCPeerConnection === 'undefined') return;
+    if (reason !== 'lan-ip-unlocked' && !this.lanIpUnlocked) {
+      void this.unlockLanIp({ silent: true });
+    }
     const now = Date.now();
     if (reason === 'network-change' && now - this.lastNetworkResetAt < 1200) return;
     this.lastNetworkResetAt = now;
@@ -1325,10 +1365,10 @@ export class NetplayClient {
         }
         continue;
       }
-      if (now - peer.createdAt >= 5000) {
+      if (this.mySlot < s && now - peer.createdAt >= 9000) {
         this.closePeer(s);
         this.sendSignal(s, { resetPeer: true });
-        this.createPeer(s, this.mySlot < s);
+        this.createPeer(s, true);
       }
     }
   }
@@ -1768,7 +1808,12 @@ export class NetplayClient {
     }
 
     if (data.resetPeer) {
-      if (this.peers.has(fromSlot)) {
+      const existing = this.peers.get(fromSlot);
+      // Avoid mid-handshake collision if we already initiated a fresh peer in the last 1200ms
+      if (existing && this.mySlot < fromSlot && Date.now() - existing.createdAt < 1200) {
+        return;
+      }
+      if (existing) {
         this.closePeer(fromSlot);
       }
       if (this.roomJoined && (this.playerMask & (1 << fromSlot)) !== 0) {
