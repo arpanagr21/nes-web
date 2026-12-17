@@ -17,6 +17,21 @@ import {
   buildKeyLookup,
   formatKeyCode,
 } from './keymap.js';
+import {
+  createDefaultGamepadConfig,
+  loadGamepadConfig,
+  saveGamepadConfig,
+  applyGamepadPreset,
+  assignGamepadBinding,
+  clearGamepadBinding,
+  formatGamepadToken,
+  evaluateGamepads,
+  resolvePadPorts,
+  captureGamepadBaseline,
+  detectNextPressedGamepadToken,
+  getConnectedGamepads,
+  rumbleGamepad,
+} from './gamepad.js';
 
 const SAVE_SLOTS = [1, 2, 3, 4];
 
@@ -132,6 +147,14 @@ class EmulatorApp {
     this.keyLookup = buildKeyLookup(this.keyConfig);
     this.keyMapperScope = 0;
     this.listeningKeyBind = null;
+    this.gamepadConfig = loadGamepadConfig();
+    this.gamepadMapperScope = 0;
+    this.listeningGamepadBind = null;
+    this.gamepadBaseline = null;
+    this.gamepadSignature = '';
+    this.lastPadLiveMasks = new Map();
+    this.gamepadHotkeysHeld = { SAVE: false, LOAD: false, PAUSE: false, TURBO: false };
+    this.gamepadRafId = null;
     this.turboKeyHeld = false;
     this.turboBeforeHold = false;
 
@@ -201,6 +224,8 @@ class EmulatorApp {
     this.renderIncomingJoinRequests();
     this.renderNearbyRooms('wan');
     this.renderKeyMapper();
+    this.renderGamepadUI();
+    this.startGamepadPolling();
   }
 
   autoShowTouchPad() {
@@ -500,6 +525,67 @@ class EmulatorApp {
       this.showToast('Default key bindings restored');
     });
 
+    // Gamepad (USB / Bluetooth) Config & Mapper UI
+    const presetSel = $('sel-gamepad-preset');
+    if (presetSel) {
+      presetSel.value = this.gamepadConfig.preset || 'thumb_roll';
+      presetSel.addEventListener('change', (e) => {
+        applyGamepadPreset(this.gamepadConfig, e.target.value);
+        saveGamepadConfig(this.gamepadConfig);
+        this.renderGamepadMapper();
+        this.showToast(`Gamepad preset: ${e.target.options[e.target.selectedIndex]?.textContent || e.target.value}`);
+      });
+    }
+
+    const dzRange = $('rng-gamepad-deadzone');
+    const dzVal = $('gamepad-deadzone-val');
+    if (dzRange && dzVal) {
+      const pct = Math.round((this.gamepadConfig.deadzone ?? 0.35) * 100);
+      dzRange.value = String(pct);
+      dzVal.textContent = `${pct}%`;
+      dzRange.addEventListener('input', (e) => {
+        const nextPct = Number(e.target.value) || 35;
+        dzVal.textContent = `${nextPct}%`;
+        this.gamepadConfig.deadzone = Math.min(0.8, Math.max(0.1, nextPct / 100));
+        saveGamepadConfig(this.gamepadConfig);
+      });
+    }
+
+    const stickChk = $('chk-gamepad-stick');
+    if (stickChk) {
+      stickChk.checked = this.gamepadConfig.useLeftStick !== false;
+      stickChk.addEventListener('change', (e) => {
+        this.gamepadConfig.useLeftStick = Boolean(e.target.checked);
+        saveGamepadConfig(this.gamepadConfig);
+      });
+    }
+
+    document.querySelectorAll('.gamepad-scope-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.gamepadMapperScope = btn.dataset.gpScope === 'hotkey' ? 'hotkey' : Number(btn.dataset.gpScope);
+        this.listeningGamepadBind = null;
+        this.gamepadBaseline = null;
+        document.querySelectorAll('.gamepad-scope-btn').forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('active', active);
+          b.classList.toggle('btn-gold', active);
+          b.classList.toggle('btn-secondary', !active);
+        });
+        this.renderGamepadMapper();
+      });
+    });
+
+    $('btn-reset-gamepad')?.addEventListener('click', () => {
+      this.listeningGamepadBind = null;
+      this.gamepadBaseline = null;
+      this.gamepadConfig = createDefaultGamepadConfig('thumb_roll');
+      saveGamepadConfig(this.gamepadConfig);
+      this.gamepadMask.fill(0);
+      this.syncInputs();
+      this.renderGamepadUI();
+      this.showToast('Default gamepad settings restored');
+    });
+
     // Keyboard input & live key rebinding
     const refreshNearbyOnNetChange = () => {
       this.cachedStunIps = null;
@@ -511,6 +597,14 @@ class EmulatorApp {
       navigator.connection.addEventListener('change', refreshNearbyOnNetChange);
     }
     window.addEventListener('keydown', (e) => {
+      if (this.listeningGamepadBind && e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.listeningGamepadBind = null;
+        this.gamepadBaseline = null;
+        this.renderGamepadMapper();
+        return;
+      }
       if (this.listeningKeyBind) {
         e.preventDefault();
         e.stopPropagation();
@@ -926,50 +1020,112 @@ class EmulatorApp {
       el.addEventListener('mouseleave', release);
     });
 
-    // Gamepad API notifications (supports P1..P4 local multiplayer)
-    const updatePadBanner = () => {
-      const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
-      if (pads.length === 0) {
-        $('gamepad-status').textContent = 'GAMEPAD: PLUG IN USB / BLUETOOTH PAD & PRESS A BUTTON.';
-      } else {
-        $('gamepad-status').textContent = pads
-          .slice(0, 4)
-          .map((p, idx) => `P${idx + 1}: ${p.id.slice(0, 22)}`)
-          .join(' • ');
+    // Gamepad API notifications (supports P1..P4 local & USB/Bluetooth hot-plug)
+    const onPadChange = (ev) => {
+      this.renderGamepadPanel();
+      if (ev?.type === 'gamepadconnected' && ev.gamepad) {
+        this.showToast(`Gamepad connected: ${ev.gamepad.id.slice(0, 28)}`);
       }
     };
-    window.addEventListener('gamepadconnected', updatePadBanner);
-    window.addEventListener('gamepaddisconnected', updatePadBanner);
+    window.addEventListener('gamepadconnected', onPadChange);
+    window.addEventListener('gamepaddisconnected', onPadChange);
   }
 
-  readPadMask(pad) {
-    if (!pad) return 0;
-    const btn = (idx) => Boolean(pad.buttons[idx]?.pressed);
-    const axX = pad.axes[0] || 0;
-    const axY = pad.axes[1] || 0;
-    let mask = 0;
-    if (btn(0) || btn(1)) mask |= (1 << Button.A);
-    if (btn(2) || btn(3)) mask |= (1 << Button.B);
-    if (btn(8)) mask |= (1 << Button.SELECT);
-    if (btn(9)) mask |= (1 << Button.START);
-    if (btn(12) || axY < -0.5) mask |= (1 << Button.UP);
-    if (btn(13) || axY > 0.5) mask |= (1 << Button.DOWN);
-    if (btn(14) || axX < -0.5) mask |= (1 << Button.LEFT);
-    if (btn(15) || axX > 0.5) mask |= (1 << Button.RIGHT);
-    return mask;
+  startGamepadPolling() {
+    if (this.gamepadRafId) cancelAnimationFrame(this.gamepadRafId);
+    const loop = () => {
+      this.pollGamepad();
+      this.gamepadRafId = requestAnimationFrame(loop);
+    };
+    this.gamepadRafId = requestAnimationFrame(loop);
+  }
+
+  setTurboHold(active) {
+    if (active && !this.turboKeyHeld) {
+      this.turboKeyHeld = true;
+      this.turboBeforeHold = this.turbo;
+      this.turbo = true;
+    } else if (!active && this.turboKeyHeld) {
+      this.turboKeyHeld = false;
+      this.turbo = this.turboBeforeHold;
+    }
+    $('btn-turbo').textContent = this.turbo ? '2X' : '1X';
+    $('btn-turbo').classList.toggle('btn-gold', this.turbo);
+    $('hud-fps').textContent = this.turbo ? '120 HZ' : '60 HZ';
   }
 
   pollGamepad() {
-    const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+    const pads = getConnectedGamepads();
+    const sig = pads.map((p) => `${p.index}:${p.id}`).join('|');
+    if (sig !== this.gamepadSignature) {
+      this.gamepadSignature = sig;
+      this.renderGamepadPanel(pads);
+    }
+    $('phone-pad-bt-badge')?.classList.toggle('hidden', pads.length === 0);
+
+    if (pads.length === 0) {
+      let cleared = false;
+      for (let i = 0; i < 4; i++) {
+        if (this.gamepadMask[i] !== 0) {
+          this.gamepadMask[i] = 0;
+          cleared = true;
+        }
+      }
+      if (this.gamepadHotkeysHeld.TURBO) {
+        this.gamepadHotkeysHeld.TURBO = false;
+        this.setTurboHold(false);
+      }
+      this.gamepadHotkeysHeld.SAVE = false;
+      this.gamepadHotkeysHeld.LOAD = false;
+      this.gamepadHotkeysHeld.PAUSE = false;
+      if (cleared) this.syncInputs();
+      return;
+    }
+
+    if (this.listeningGamepadBind) {
+      const hit = detectNextPressedGamepadToken(pads, this.gamepadBaseline);
+      if (hit) {
+        const { scope, action, slotIndex } = this.listeningGamepadBind;
+        assignGamepadBinding(this.gamepadConfig, scope, action, slotIndex, hit.token);
+        saveGamepadConfig(this.gamepadConfig);
+        this.listeningGamepadBind = null;
+        this.gamepadBaseline = null;
+        this.renderGamepadMapper();
+        this.showToast(`Mapped ${action} -> ${formatGamepadToken(hit.token)}`);
+      }
+      return;
+    }
+
+    const res = evaluateGamepads(pads, this.gamepadConfig);
     let changed = false;
     for (let i = 0; i < 4; i++) {
-      const next = this.readPadMask(pads[i]);
-      if (next !== this.gamepadMask[i]) {
-        this.gamepadMask[i] = next;
+      if (res.masks[i] !== this.gamepadMask[i]) {
+        this.gamepadMask[i] = res.masks[i];
         changed = true;
       }
     }
     if (changed) this.syncInputs();
+
+    if (res.hotkeys.SAVE && !this.gamepadHotkeysHeld.SAVE && this.running) {
+      this.saveToSlot(1);
+    }
+    if (res.hotkeys.LOAD && !this.gamepadHotkeysHeld.LOAD && this.running) {
+      this.loadFromSlot(1);
+    }
+    if (res.hotkeys.PAUSE && !this.gamepadHotkeysHeld.PAUSE && this.running) {
+      this.togglePause();
+    }
+    if (res.hotkeys.TURBO !== this.gamepadHotkeysHeld.TURBO) {
+      this.setTurboHold(res.hotkeys.TURBO);
+    }
+    this.gamepadHotkeysHeld.SAVE = res.hotkeys.SAVE;
+    this.gamepadHotkeysHeld.LOAD = res.hotkeys.LOAD;
+    this.gamepadHotkeysHeld.PAUSE = res.hotkeys.PAUSE;
+    this.gamepadHotkeysHeld.TURBO = res.hotkeys.TURBO;
+
+    if ($('tab-controls')?.classList.contains('active')) {
+      this.updateGamepadLiveLeds(res.perPadMasks);
+    }
   }
 
   getRelayHttpBase() {
@@ -1924,8 +2080,6 @@ class EmulatorApp {
     const runStep = (now) => {
       if (!this.running || this.paused) return;
 
-      this.pollGamepad();
-
       const dt = Math.min(50, Math.max(0, now - this.lastFrameTime));
       this.lastFrameTime = now;
       const speedMult = (this.netplay.isActive() && !this.netplay.tvMode && !this.netplay.controllerOnly)
@@ -2576,8 +2730,11 @@ class EmulatorApp {
           : `${item.label} — click to bind key`;
 
         btn.addEventListener('click', () => {
+          this.listeningGamepadBind = null;
+          this.gamepadBaseline = null;
           this.listeningKeyBind = isListening ? null : { scope, action: item.key, slotIndex };
           this.renderKeyMapper();
+          this.renderGamepadMapper();
         });
 
         btn.addEventListener('contextmenu', (e) => {
@@ -2590,6 +2747,228 @@ class EmulatorApp {
           this.syncInputs();
           this.renderKeyMapper();
           this.showToast(`Cleared ${item.label} slot ${slotIndex + 1}`);
+        });
+
+        slots.appendChild(btn);
+      }
+
+        row.append(label, slots);
+      listEl.appendChild(row);
+    }
+  }
+
+  renderGamepadUI() {
+    const presetSel = $('sel-gamepad-preset');
+    if (presetSel) presetSel.value = this.gamepadConfig.preset || 'thumb_roll';
+    const dzRange = $('rng-gamepad-deadzone');
+    const dzVal = $('gamepad-deadzone-val');
+    const pct = Math.round((this.gamepadConfig.deadzone ?? 0.35) * 100);
+    if (dzRange) dzRange.value = String(pct);
+    if (dzVal) dzVal.textContent = `${pct}%`;
+    const stickChk = $('chk-gamepad-stick');
+    if (stickChk) stickChk.checked = this.gamepadConfig.useLeftStick !== false;
+
+    this.renderGamepadPanel();
+    this.renderGamepadMapper();
+  }
+
+  renderGamepadPanel(pads = getConnectedGamepads()) {
+    const countEl = $('gamepad-count');
+    const statusEl = $('gamepad-status');
+    const listEl = $('gamepad-list');
+    if (!countEl || !statusEl || !listEl) return;
+
+    countEl.textContent = pads.length === 1 ? '1 PAD' : `${pads.length} PADS`;
+    countEl.classList.toggle('active', pads.length > 0);
+    statusEl.classList.toggle('hidden', pads.length > 0);
+
+    this.lastPadLiveMasks.clear();
+    listEl.innerHTML = '';
+    if (pads.length === 0) return;
+
+    const assignments = resolvePadPorts(pads, this.gamepadConfig.portAssignments);
+    const liveBtns = [
+      { label: '▲', bit: Button.UP },
+      { label: '▼', bit: Button.DOWN },
+      { label: '◀', bit: Button.LEFT },
+      { label: '▶', bit: Button.RIGHT },
+      { label: 'SEL', bit: Button.SELECT },
+      { label: 'ST', bit: Button.START },
+      { label: 'B', bit: Button.B },
+      { label: 'A', bit: Button.A },
+    ];
+
+    for (const pad of pads) {
+      const card = document.createElement('div');
+      card.className = 'gamepad-card';
+
+      const head = document.createElement('div');
+      head.className = 'gamepad-card-head';
+
+      const title = document.createElement('div');
+      title.className = 'gamepad-card-title';
+      const pill = document.createElement('span');
+      pill.className = 'gamepad-pill';
+      pill.textContent = pad.mapping === 'standard' ? `#${pad.index} STD` : `#${pad.index} RAW`;
+      const name = document.createElement('span');
+      name.className = 'gamepad-name';
+      name.textContent = pad.id || `Controller #${pad.index}`;
+      name.title = pad.id || '';
+      title.append(pill, name);
+
+      const controls = document.createElement('div');
+      controls.className = 'gamepad-card-controls';
+
+      const sel = document.createElement('select');
+      sel.className = 'gamepad-port-select';
+      sel.title = 'Assign this physical/BT gamepad to NES port';
+      const currentRaw = this.gamepadConfig.portAssignments?.[String(pad.index)];
+      const autoPort = assignments.get(pad.index);
+      const options = [
+        { value: 'auto', label: `AUTO (${autoPort >= 0 ? `P${autoPort + 1}` : 'OFF'})` },
+        { value: '0', label: 'P1' },
+        { value: '1', label: 'P2' },
+        { value: '2', label: 'P3' },
+        { value: '3', label: 'P4' },
+        { value: '-1', label: 'OFF' },
+      ];
+      for (const opt of options) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        sel.appendChild(o);
+      }
+      sel.value = typeof currentRaw === 'number' ? String(currentRaw) : 'auto';
+      sel.addEventListener('change', (e) => {
+        const v = e.target.value;
+        if (v === 'auto') {
+          delete this.gamepadConfig.portAssignments[String(pad.index)];
+        } else {
+          this.gamepadConfig.portAssignments[String(pad.index)] = Number(v);
+        }
+        saveGamepadConfig(this.gamepadConfig);
+        this.renderGamepadPanel();
+      });
+      controls.appendChild(sel);
+
+      if (pad.vibrationActuator?.playEffect) {
+        const rumbleBtn = document.createElement('button');
+        rumbleBtn.type = 'button';
+        rumbleBtn.className = 'btn btn-xs btn-secondary';
+        rumbleBtn.textContent = 'BUZZ';
+        rumbleBtn.title = 'Test controller vibration';
+        rumbleBtn.addEventListener('click', () => rumbleGamepad(pad));
+        controls.appendChild(rumbleBtn);
+      }
+
+      head.append(title, controls);
+
+      const liveBar = document.createElement('div');
+      liveBar.className = 'gamepad-live-bar';
+      liveBar.dataset.padIndex = String(pad.index);
+      for (const b of liveBtns) {
+        const led = document.createElement('span');
+        led.className = 'gp-led';
+        led.dataset.bit = String(b.bit);
+        led.textContent = b.label;
+        liveBar.appendChild(led);
+      }
+
+      card.append(head, liveBar);
+      listEl.appendChild(card);
+    }
+  }
+
+  updateGamepadLiveLeds(perPadMasks) {
+    for (const [padIndex, mask] of perPadMasks) {
+      if (this.lastPadLiveMasks.get(padIndex) === mask) continue;
+      this.lastPadLiveMasks.set(padIndex, mask);
+      const bar = document.querySelector(`.gamepad-live-bar[data-pad-index="${padIndex}"]`);
+      if (!bar) continue;
+      bar.querySelectorAll('.gp-led').forEach((led) => {
+        const bit = Number(led.dataset.bit);
+        led.classList.toggle('on', (mask & (1 << bit)) !== 0);
+      });
+    }
+  }
+
+  renderGamepadMapper() {
+    const listEl = $('gamepad-bind-list');
+    const hintEl = $('gamepad-bind-hint');
+    if (!listEl) return;
+
+    const scope = this.gamepadMapperScope;
+    const isHotkey = scope === 'hotkey';
+    const actions = isHotkey ? HOTKEY_ACTIONS : NES_ACTIONS;
+    const mapObj = isHotkey
+      ? this.gamepadConfig.hotkeys
+      : (this.gamepadConfig.players[scope] || this.gamepadConfig.players[0]);
+
+    if (hintEl) {
+      if (this.listeningGamepadBind) {
+        hintEl.textContent = 'PRESS ANY PAD BUTTON, TRIGGER OR STICK (ESC TO CANCEL)...';
+      } else if (scope === 1) {
+        hintEl.textContent = 'P2 USB/BT GAMEPAD BINDINGS — CLICK TO BIND, RIGHT-CLICK TO CLEAR.';
+      } else if (isHotkey) {
+        hintEl.textContent = 'MAP SHOULDER/L1/R1 OR TRIGGERS TO QUICK SAVE, LOAD, PAUSE & TURBO.';
+      } else {
+        hintEl.textContent = 'CLICK A SLOT THEN PRESS ANY PAD BUTTON OR STICK (RIGHT-CLICK TO CLEAR).';
+      }
+    }
+
+    listEl.innerHTML = '';
+    for (const item of actions) {
+      const pair = mapObj[item.key] || [null, null];
+      const row = document.createElement('div');
+      row.className = 'keymap-row';
+
+      const label = document.createElement('span');
+      label.textContent = item.label;
+
+      const slots = document.createElement('div');
+      slots.className = 'keymap-slots';
+
+      for (let slotIndex = 0; slotIndex < 2; slotIndex++) {
+        const token = pair[slotIndex];
+        const isListening =
+          this.listeningGamepadBind &&
+          this.listeningGamepadBind.scope === scope &&
+          this.listeningGamepadBind.action === item.key &&
+          this.listeningGamepadBind.slotIndex === slotIndex;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'keybind-btn';
+        if (!token && !isListening) btn.classList.add('empty');
+        if (isListening) btn.classList.add('listening');
+        btn.textContent = isListening ? 'PRESS...' : formatGamepadToken(token);
+        btn.title = token
+          ? `${item.label} (${token}) — click to rebind, right-click to clear`
+          : `${item.label} — click to bind controller button/axis`;
+
+        btn.addEventListener('click', () => {
+          if (isListening) {
+            this.listeningGamepadBind = null;
+            this.gamepadBaseline = null;
+          } else {
+            this.listeningKeyBind = null;
+            this.listeningGamepadBind = { scope, action: item.key, slotIndex };
+            this.gamepadBaseline = captureGamepadBaseline(getConnectedGamepads());
+            this.renderKeyMapper();
+          }
+          this.renderGamepadMapper();
+        });
+
+        btn.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          clearGamepadBinding(this.gamepadConfig, scope, item.key, slotIndex);
+          saveGamepadConfig(this.gamepadConfig);
+          this.listeningGamepadBind = null;
+          this.gamepadBaseline = null;
+          this.gamepadMask.fill(0);
+          this.syncInputs();
+          this.renderGamepadMapper();
+          this.showToast(`Cleared ${item.label} pad slot ${slotIndex + 1}`);
         });
 
         slots.appendChild(btn);

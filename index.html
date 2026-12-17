@@ -116,6 +116,7 @@
           <!-- Classic NES Faceplate / Ergonomic Mobile Pad -->
           <div class="phone-pad-hud hidden" id="phone-pad-hud">
             <span class="pad-player-badge" id="phone-pad-player">P1</span>
+            <span class="pad-player-badge hidden" id="phone-pad-bt-badge" title="Bluetooth / USB Gamepad Active">BT PAD</span>
             <span class="phone-pad-status" id="phone-pad-status">CONNECTING...</span>
             <button type="button" class="btn btn-xs btn-gold hidden" id="btn-unlock-lan" title="Unlock direct same-Wi-Fi P2P (1ms LAN)">⚡ WI-FI LAN</button>
             <button type="button" class="btn btn-xs btn-gold" id="btn-pad-vib" title="Toggle controller vibration">VIB ON</button>
@@ -375,8 +376,44 @@
             <p class="muted keymap-hint" id="keymap-hint">CLICK A SLOT THEN PRESS ANY KEY (RIGHT-CLICK TO CLEAR).</p>
             <div class="keymap-list" id="keymap-list"></div>
 
-            <div class="gamepad-status" id="gamepad-status">
-              GAMEPAD: PLUG IN USB / BLUETOOTH PAD &amp; PRESS A BUTTON.
+            <div class="gamepad-panel" id="gamepad-panel">
+              <div class="keymap-header">
+                <h3>GAMEPADS (USB / BT)</h3>
+                <div class="gamepad-header-actions">
+                  <span class="gamepad-count-badge" id="gamepad-count">0 PADS</span>
+                  <button class="btn btn-xs btn-secondary" id="btn-reset-gamepad" title="Restore default USB/Bluetooth gamepad bindings">RESET</button>
+                </div>
+              </div>
+              <div class="gamepad-status" id="gamepad-status">
+                PLUG IN USB OR PAIR BLUETOOTH CONTROLLER &amp; PRESS ANY BUTTON.
+              </div>
+              <div class="gamepad-list" id="gamepad-list"></div>
+
+              <div class="gamepad-tuning">
+                <label class="gamepad-select-row">
+                  <span>LAYOUT PRESET</span>
+                  <select id="sel-gamepad-preset">
+                    <option value="thumb_roll">THUMB ROLL (X/□=B, A/✕=A)</option>
+                    <option value="classic">CLASSIC NES (A/✕=B, B/◯=A)</option>
+                  </select>
+                </label>
+                <div class="gamepad-deadzone-row">
+                  <span>STICK DEADZONE (<strong id="gamepad-deadzone-val">35%</strong>)</span>
+                  <input type="range" id="rng-gamepad-deadzone" min="15" max="65" step="5" value="35" />
+                </div>
+                <label class="toggle-row" style="margin-top: 4px;">
+                  <input type="checkbox" id="chk-gamepad-stick" checked />
+                  <span>LEFT ANALOG STICK AS D-PAD</span>
+                </label>
+              </div>
+
+              <div class="keymap-toolbar" role="tablist" aria-label="Gamepad mapper target">
+                <button class="btn btn-xs btn-gold gamepad-scope-btn active" data-gp-scope="0">P1 PAD</button>
+                <button class="btn btn-xs btn-secondary gamepad-scope-btn" data-gp-scope="1">P2 PAD</button>
+                <button class="btn btn-xs btn-secondary gamepad-scope-btn" data-gp-scope="hotkey">PAD HOTKEYS</button>
+              </div>
+              <p class="muted keymap-hint" id="gamepad-bind-hint">CLICK A SLOT THEN PRESS ANY PAD BUTTON OR STICK (RIGHT-CLICK TO CLEAR).</p>
+              <div class="keymap-list" id="gamepad-bind-list"></div>
             </div>
 
             <h3 style="margin-top: 16px;">DISPLAY &amp; PORTS</h3>

@@ -959,13 +959,155 @@ kbd {
   color: var(--gold);
 }
 
+.gamepad-panel {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 2px dashed #2e3454;
+}
+
+.gamepad-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gamepad-count-badge {
+  font-size: 0.6rem;
+  padding: 2px 6px;
+  background: #141a31;
+  border: 2px solid #2e3454;
+  color: var(--muted);
+}
+
+.gamepad-count-badge.active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
 .gamepad-status {
-  margin-top: 12px;
-  font-size: 0.7rem;
+  margin-top: 8px;
+  font-size: 0.66rem;
   color: var(--cyan);
   padding: 8px;
   background: var(--panel-inner);
   border: 2px solid #2e3454;
+  line-height: 1.5;
+}
+
+.gamepad-status.hidden,
+.gamepad-list:empty {
+  display: none;
+}
+
+.gamepad-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.gamepad-card {
+  background: var(--panel-inner);
+  border: 2px solid #35406b;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gamepad-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.gamepad-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.64rem;
+  color: var(--gold);
+}
+
+.gamepad-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gamepad-pill {
+  flex-shrink: 0;
+  font-size: 0.56rem;
+  padding: 1px 4px;
+  background: #0a0d1c;
+  border: 1px solid var(--cyan);
+  color: var(--cyan);
+}
+
+.gamepad-card-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.gamepad-port-select,
+.gamepad-select-row select {
+  font-family: var(--font-pixel);
+  font-size: 0.6rem;
+  background: #060710;
+  color: var(--gold);
+  border: 2px solid #3a4066;
+  padding: 3px 5px;
+}
+
+.gamepad-live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gp-led {
+  font-size: 0.56rem;
+  padding: 2px 5px;
+  background: #090b16;
+  border: 1px solid #2e3454;
+  color: #6c7498;
+  transition: none;
+}
+
+.gp-led.on {
+  background: var(--gold);
+  border-color: #ffffff;
+  color: #1c0c06;
+  font-weight: 800;
+}
+
+.gamepad-tuning {
+  margin-top: 8px;
+  padding: 8px;
+  background: var(--panel-inner);
+  border: 2px solid #2e3454;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gamepad-select-row,
+.gamepad-deadzone-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.64rem;
+  color: var(--muted);
+}
+
+.gamepad-deadzone-row input[type="range"] {
+  width: 110px;
+  accent-color: var(--gold);
 }
 
 .toggle-row {
