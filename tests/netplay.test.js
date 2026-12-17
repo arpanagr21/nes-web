@@ -604,3 +604,84 @@ test('Phone-as-Controller (controllerOnly) skips ROM download and drives TV Host
   assert.equal(normalHostNes.controller2.state, 1 << Button.DOWN);
   assert.equal(c2.crc32, cartHost.crc32);
 });
+
+test('NetplayClient queues early signals before ROOM_INFO, detects LAN via syncDc/candidate type, and auto-renegotiates non-LAN peers', async () => {
+  const rom = createBuiltInMazeRom();
+  const nes = new NES();
+  const cart = nes.loadROM(rom);
+  const pad = new NetplayClient(nes);
+  pad.controllerOnly = true;
+
+  // Early WebRTC signal arriving BEFORE ROOM_INFO must be queued and delivered once ROOM_INFO sets mySlot
+  const handledSignals = [];
+  pad.handleSignal = (fromSlot, payload) => handledSignals.push({ fromSlot, text: new TextDecoder().decode(payload) });
+  const earlySignal = new TextEncoder().encode('{"resetPeer":true}');
+  pad.handlePacket(new Uint8Array([NET_MSG.SIGNAL, 0, 1, ...earlySignal]));
+  assert.equal(pad.queuedSignals.length, 1);
+
+  const crcBytes = new TextEncoder().encode(cart.crc32);
+  pad.handlePacket(new Uint8Array([NET_MSG.ROOM_INFO, 1, 0x03, 2, 0, ...crcBytes]));
+  assert.equal(handledSignals.length, 1);
+  assert.equal(handledSignals[0].fromSlot, 0);
+
+  // controllerOnly recognizes syncDc P2P + explicit LAN candidate evidence even if RTT fluctuates > 20ms
+  const syncEchoes = [];
+  pad.peers.set(0, {
+    dc: null,
+    syncDc: { readyState: 'open', send: (p) => syncEchoes.push(new Uint8Array(p)) },
+    transportKind: 'lan',
+  });
+  pad.rttMs = 24;
+  assert.equal(pad.getTransportLabel(), 'P2P');
+  assert.equal(pad.isLocalWifiP2P(), true);
+
+  // PING sent over syncDc gets PONG back over syncDc when dc is not open
+  const host = new NetplayClient(nes);
+  host.mySlot = 0;
+  host.roomJoined = true;
+  host.playerMask = 0x03;
+  const pongs = [];
+  host.peers.set(1, { dc: null, syncDc: { readyState: 'open', send: (p) => pongs.push(new Uint8Array(p)) } });
+  const ping = new Uint8Array(9);
+  ping[0] = NET_MSG.PING;
+  new DataView(ping.buffer).setFloat64(1, 123.5, true);
+  host.handlePacket(ping, 1);
+  assert.equal(pongs.length, 1);
+  assert.equal(pongs[0][0], NET_MSG.PONG);
+
+  // onNetworkChanged keeps LAN peers untouched while renegotiating non-LAN peers
+  const resetTargets = [];
+  const origRTCPeer = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class MockRTC {
+    createDataChannel() { return { readyState: 'open', close() {} }; }
+    close() {}
+  };
+  try {
+    host.sendSignal = (to, payload) => resetTargets.push({ to, payload });
+    host.wsUrl = 'ws://test/ws';
+    host.connected = true;
+    host.playerMask = 0x07; // slots 1 and 2 active
+    host.peers.set(1, {
+      pc: { close() {} },
+      dc: { readyState: 'open', close() {} },
+      syncDc: { readyState: 'open', close() {} },
+      transportKind: 'lan',
+      createdAt: Date.now(),
+    });
+    host.peers.set(2, {
+      pc: { close() {} },
+      dc: { readyState: 'open', close() {} },
+      syncDc: { readyState: 'open', close() {} },
+      transportKind: 'wan',
+      createdAt: Date.now() - 6000,
+    });
+    host.onNetworkChanged('network-change');
+    assert.equal(resetTargets.length, 1);
+    assert.equal(resetTargets[0].to, 2);
+    assert.equal(resetTargets[0].payload.resetPeer, true);
+  } finally {
+    host.closeAllPeers();
+    if (origRTCPeer === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = origRTCPeer;
+  }
+});

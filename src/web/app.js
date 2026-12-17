@@ -138,6 +138,11 @@ class EmulatorApp {
     this.netplay = new NetplayClient(this.nes, {
       onStatus: (status) => this.handleNetStatus(status),
       onRoomInfo: (info) => this.handleRoomInfo(info),
+      onTransportChange: (nextTag) => {
+        if (nextTag === 'WI-FI P2P') this.showToast('Switched to direct Local Wi-Fi P2P');
+        else if (nextTag === 'DIRECT P2P') this.showToast('Switched to direct Internet P2P');
+        else if (nextTag === 'CLOUD RELAY') this.showToast('Switched to Cloud Relay fallback');
+      },
       onError: (msg) => this.showToast(msg),
       onReset: () => {
         this.audio.clear();
@@ -494,6 +499,15 @@ class EmulatorApp {
     });
 
     // Keyboard input & live key rebinding
+    const refreshNearbyOnNetChange = () => {
+      this.cachedStunIps = null;
+      this.stunProbePromise = null;
+      if (!this.netplay.connected) this.scanNearbyRooms();
+    };
+    window.addEventListener('online', refreshNearbyOnNetChange);
+    if (typeof navigator !== 'undefined' && navigator.connection?.addEventListener) {
+      navigator.connection.addEventListener('change', refreshNearbyOnNetChange);
+    }
     window.addEventListener('keydown', (e) => {
       if (this.listeningKeyBind) {
         e.preventDefault();
@@ -1308,8 +1322,14 @@ class EmulatorApp {
     }
   }
 
-  probeStunIps(timeoutMs = 700) {
-    if (this.cachedStunIps) return Promise.resolve(this.cachedStunIps);
+  probeStunIps(timeoutMs = 700, forceRefresh = false) {
+    if (!forceRefresh && this.cachedStunIps && Date.now() - (this.cachedStunAt || 0) < 15000) {
+      return Promise.resolve(this.cachedStunIps);
+    }
+    if (forceRefresh) {
+      this.cachedStunIps = null;
+      this.stunProbePromise = null;
+    }
     if (this.stunProbePromise) return this.stunProbePromise;
     if (typeof RTCPeerConnection === 'undefined') return Promise.resolve([]);
 
@@ -1322,6 +1342,8 @@ class EmulatorApp {
         done = true;
         try { pc?.close(); } catch {}
         this.cachedStunIps = Array.from(ips).slice(0, 4);
+        this.cachedStunAt = Date.now();
+        this.stunProbePromise = null;
         resolve(this.cachedStunIps);
       };
       try {
@@ -1911,7 +1933,14 @@ class EmulatorApp {
         }
         if (this.netplay.connected) {
           const effDelay = this.netplay.getEffectiveInputDelay();
-          const trLabel = this.netplay.isLocalWifiP2P() ? 'WI-FI P2P' : this.netplay.getTransportLabel();
+          const trRaw = this.netplay.getTransportLabel();
+          const trLabel = this.netplay.isLocalWifiP2P()
+            ? 'WI-FI P2P'
+            : trRaw === 'P2P'
+              ? 'DIRECT P2P'
+              : trRaw === 'P2P+WS'
+                ? 'MIXED P2P'
+                : 'CLOUD RELAY';
           const p1m = this.nes.controller1.state;
           const p2m = this.nes.controller2.state;
           const rxTag = (p1m || p2m) ? ` • P1:${p1m.toString(16).toUpperCase()} P2:${p2m.toString(16).toUpperCase()}` : '';
