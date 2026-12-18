@@ -107,6 +107,7 @@
               <div class="transport-group audio-group">
                 <button class="btn btn-control" id="btn-mute">SFX ON</button>
                 <input type="range" id="volume-slider" min="0" max="100" value="70" title="Volume" />
+                <button class="btn btn-control hidden" id="btn-gamepad-role" title="Switch connected controller between P1 (Solo) and P2 (PC Keyboard=P1, Controller=P2)">PAD: P1</button>
                 <button class="btn btn-control" id="btn-pad-toggle" title="Toggle On-Screen Gamepad">PAD</button>
                 <button class="btn btn-control" id="btn-fullscreen" title="Fullscreen">FULL</button>
               </div>
@@ -383,6 +384,10 @@
                   <span class="gamepad-count-badge" id="gamepad-count">0 PADS</span>
                   <button class="btn btn-xs btn-secondary" id="btn-reset-gamepad" title="Restore default USB/Bluetooth gamepad bindings">RESET</button>
                 </div>
+              </div>
+              <div class="keymap-toolbar gamepad-mode-toolbar" role="tablist" aria-label="Controller player mode">
+                <button type="button" class="btn btn-xs btn-gold gamepad-mode-btn active" data-gp-mode="p1" title="Controller plays Player 1 (with PC keyboard also on P1)">1P: PAD = P1</button>
+                <button type="button" class="btn btn-xs btn-secondary gamepad-mode-btn" data-gp-mode="p2" title="2-Player Local: PC Keyboard plays P1, connected controller plays P2">2P: PC=P1 • PAD=P2</button>
               </div>
               <div class="gamepad-status" id="gamepad-status">
                 PLUG IN USB OR PAIR BLUETOOTH CONTROLLER &amp; PRESS ANY BUTTON.

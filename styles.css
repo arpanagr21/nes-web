@@ -883,7 +883,9 @@ body {
   margin-top: 8px;
 }
 
-.keymap-scope-btn {
+.keymap-scope-btn,
+.gamepad-scope-btn,
+.gamepad-mode-btn {
   flex: 1;
 }
 

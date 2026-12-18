@@ -69,6 +69,7 @@ export function createDefaultGamepadConfig(presetId = 'thumb_roll') {
   return {
     version: 2,
     preset: cleanPreset,
+    autoMode: 'p1',
     deadzone: 0.35,
     useLeftStick: true,
     portAssignments: {},
@@ -109,6 +110,9 @@ export function normalizeGamepadConfig(raw) {
   const def = createDefaultGamepadConfig(presetId);
   if (!raw || typeof raw !== 'object') return def;
 
+  if (raw.autoMode === 'p1' || raw.autoMode === 'p2') {
+    def.autoMode = raw.autoMode;
+  }
   if (typeof raw.deadzone === 'number' && Number.isFinite(raw.deadzone)) {
     def.deadzone = Math.min(0.8, Math.max(0.1, Number(raw.deadzone.toFixed(2))));
   }
@@ -331,10 +335,22 @@ export function readConfiguredPadMask(pad, playerBindings, options = {}) {
   return mask;
 }
 
+export function setGamepadAutoMode(config, mode) {
+  config.autoMode = mode === 'p2' ? 'p2' : 'p1';
+  if (config.portAssignments && typeof config.portAssignments === 'object') {
+    for (const [idx, port] of Object.entries(config.portAssignments)) {
+      if (typeof port === 'number' && port >= 0) {
+        delete config.portAssignments[idx];
+      }
+    }
+  }
+  return config;
+}
+
 /**
  * Resolve each connected gamepad's assigned NES port (`0..3`) or `-1` (disabled).
  */
-export function resolvePadPorts(pads, portAssignments = {}) {
+export function resolvePadPorts(pads, portAssignments = {}, autoStartPort = 0) {
   const assignments = new Map();
   const usedPorts = new Set();
 
@@ -347,10 +363,11 @@ export function resolvePadPorts(pads, portAssignments = {}) {
     }
   }
 
+  const start = autoStartPort === 1 ? 1 : 0;
   for (const pad of pads) {
     if (!pad || assignments.has(pad.index)) continue;
     let chosen = -1;
-    for (let port = 0; port < 4; port++) {
+    for (let port = start; port < 4; port++) {
       if (!usedPorts.has(port)) {
         chosen = port;
         usedPorts.add(port);
@@ -366,11 +383,12 @@ export function resolvePadPorts(pads, portAssignments = {}) {
 /**
  * Evaluate all connected gamepads into per-port NES masks `[p1, p2, p3, p4]` and active hotkeys.
  */
-export function evaluateGamepads(pads, config) {
+export function evaluateGamepads(pads, config, options = {}) {
   const masks = [0, 0, 0, 0];
   const perPadMasks = new Map();
   const hotkeys = { SAVE: false, LOAD: false, PAUSE: false, TURBO: false };
-  const assignments = resolvePadPorts(pads, config?.portAssignments || {});
+  const autoStartPort = options.autoStartPort ?? (config?.autoMode === 'p2' ? 1 : 0);
+  const assignments = resolvePadPorts(pads, config?.portAssignments || {}, autoStartPort);
   const opts = {
     deadzone: config?.deadzone ?? 0.35,
     useLeftStick: config?.useLeftStick !== false,

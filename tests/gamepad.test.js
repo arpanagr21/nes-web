@@ -15,6 +15,7 @@ import {
   isGamepadTokenPressed,
   evaluateGamepads,
   resolvePadPorts,
+  setGamepadAutoMode,
   captureGamepadBaseline,
   detectNextPressedGamepadToken,
 } from '../src/web/gamepad.js';
@@ -126,4 +127,32 @@ test('detectNextPressedGamepadToken and Xbox analog/HID triggers bind and actuat
   assert.deepEqual(detectNextPressedGamepadToken([lightTrigBtn], baseline), { padIndex: 0, token: 'B:7' });
   const cfg = createDefaultGamepadConfig();
   assert.equal(evaluateGamepads([lightTrigBtn], cfg).masks[0], 1 << Button.B);
+});
+
+test('setGamepadAutoMode toggles between 1P (PAD=P1) and 2P (PC=P1, PAD=P2) while keeping OFF exclusions', () => {
+  const cfg = createDefaultGamepadConfig();
+  cfg.portAssignments = { '0': 2, '1': -1 }; // pad 0 manually forced to P3, pad 1 disabled (OFF)
+  const pad0 = makePad(0, { pressedButtons: [0] }); // A
+  const pad1 = makePad(1, { pressedButtons: [2] }); // X (ignored via -1 OFF)
+
+  // Switch to 2P split mode: clears non-negative manual ports so pad0 becomes P2 while pad1 stays OFF
+  setGamepadAutoMode(cfg, 'p2');
+  assert.equal(cfg.autoMode, 'p2');
+  assert.equal(cfg.portAssignments['0'], undefined);
+  assert.equal(cfg.portAssignments['1'], -1);
+
+  const p2Res = evaluateGamepads([pad0, pad1], cfg);
+  assert.equal(p2Res.assignments.get(0), 1); // P2
+  assert.equal(p2Res.masks[0], 0); // P1 reserved for PC keyboard
+  assert.equal(p2Res.masks[1], 1 << Button.A);
+
+  // Override option (used by Phone Pad mode) keeps auto start on P1
+  const forcedP1Res = evaluateGamepads([pad0], cfg, { autoStartPort: 0 });
+  assert.equal(forcedP1Res.masks[0], 1 << Button.A);
+
+  // Switch back to 1P solo mode -> pad0 returns to P1
+  setGamepadAutoMode(cfg, 'p1');
+  const p1Res = evaluateGamepads([pad0], cfg);
+  assert.equal(p1Res.assignments.get(0), 0); // P1
+  assert.equal(p1Res.masks[0], 1 << Button.A);
 });

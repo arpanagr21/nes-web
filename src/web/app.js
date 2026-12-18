@@ -27,6 +27,7 @@ import {
   formatGamepadToken,
   evaluateGamepads,
   resolvePadPorts,
+  setGamepadAutoMode,
   captureGamepadBaseline,
   detectNextPressedGamepadToken,
   describeActiveGamepadInputs,
@@ -561,6 +562,14 @@ class EmulatorApp {
       });
     }
 
+    document.querySelectorAll('.gamepad-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this.applyGamepadRoleMode(btn.dataset.gpMode));
+    });
+    $('btn-gamepad-role')?.addEventListener('click', () => {
+      const next = this.gamepadConfig.autoMode === 'p2' ? 'p1' : 'p2';
+      this.applyGamepadRoleMode(next);
+    });
+
     document.querySelectorAll('.gamepad-scope-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.gamepadMapperScope = btn.dataset.gpScope === 'hotkey' ? 'hotkey' : Number(btn.dataset.gpScope);
@@ -1063,6 +1072,7 @@ class EmulatorApp {
       this.renderGamepadPanel(pads);
     }
     $('phone-pad-bt-badge')?.classList.toggle('hidden', pads.length === 0);
+    $('btn-gamepad-role')?.classList.toggle('hidden', pads.length === 0 || this.netplay.controllerOnly);
 
     if (pads.length === 0) {
       let cleared = false;
@@ -1097,7 +1107,9 @@ class EmulatorApp {
       return;
     }
 
-    const res = evaluateGamepads(pads, this.gamepadConfig);
+    const res = evaluateGamepads(pads, this.gamepadConfig, {
+      autoStartPort: this.netplay.controllerOnly ? 0 : undefined,
+    });
     let changed = false;
     for (let i = 0; i < 4; i++) {
       if (res.masks[i] !== this.gamepadMask[i]) {
@@ -2770,8 +2782,39 @@ class EmulatorApp {
     const stickChk = $('chk-gamepad-stick');
     if (stickChk) stickChk.checked = this.gamepadConfig.useLeftStick !== false;
 
+    this.updateGamepadRoleUi();
     this.renderGamepadPanel();
     this.renderGamepadMapper();
+  }
+
+  updateGamepadRoleUi() {
+    const mode = this.gamepadConfig.autoMode === 'p2' ? 'p2' : 'p1';
+    document.querySelectorAll('.gamepad-mode-btn').forEach((b) => {
+      const active = b.dataset.gpMode === mode;
+      b.classList.toggle('active', active);
+      b.classList.toggle('btn-gold', active);
+      b.classList.toggle('btn-secondary', !active);
+    });
+    const pill = $('btn-gamepad-role');
+    if (pill) {
+      pill.textContent = mode === 'p2' ? 'PC:P1 PAD:P2' : 'PAD: P1';
+      pill.classList.toggle('btn-gold', mode === 'p2');
+      pill.classList.toggle('btn-control', mode !== 'p2');
+    }
+  }
+
+  applyGamepadRoleMode(mode) {
+    setGamepadAutoMode(this.gamepadConfig, mode);
+    saveGamepadConfig(this.gamepadConfig);
+    this.gamepadMask.fill(0);
+    this.syncInputs();
+    this.updateGamepadRoleUi();
+    this.renderGamepadPanel();
+    this.showToast(
+      this.gamepadConfig.autoMode === 'p2'
+        ? '2-Player mode: PC Keyboard = P1, Controller = P2'
+        : '1-Player mode: Controller = P1 (Solo)',
+    );
   }
 
   renderGamepadPanel(pads = getConnectedGamepads()) {
@@ -2788,7 +2831,8 @@ class EmulatorApp {
     listEl.innerHTML = '';
     if (pads.length === 0) return;
 
-    const assignments = resolvePadPorts(pads, this.gamepadConfig.portAssignments);
+    const autoStart = this.netplay.controllerOnly ? 0 : (this.gamepadConfig.autoMode === 'p2' ? 1 : 0);
+    const assignments = resolvePadPorts(pads, this.gamepadConfig.portAssignments, autoStart);
     const liveBtns = [
       { label: '▲', bit: Button.UP },
       { label: '▼', bit: Button.DOWN },
