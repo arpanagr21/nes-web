@@ -1085,6 +1085,25 @@ kbd {
   font-weight: 800;
 }
 
+.gamepad-raw-live {
+  font-size: 0.56rem;
+  color: #7c84a8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#gamepad-bind-list .keymap-slots {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+#gamepad-bind-list .keybind-btn {
+  min-width: 54px;
+  font-size: 0.56rem;
+  padding: 3px 5px;
+}
+
 .gamepad-tuning {
   margin-top: 8px;
   padding: 8px;

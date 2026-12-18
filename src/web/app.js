@@ -29,6 +29,7 @@ import {
   resolvePadPorts,
   captureGamepadBaseline,
   detectNextPressedGamepadToken,
+  describeActiveGamepadInputs,
   getConnectedGamepads,
   rumbleGamepad,
 } from './gamepad.js';
@@ -1124,7 +1125,7 @@ class EmulatorApp {
     this.gamepadHotkeysHeld.TURBO = res.hotkeys.TURBO;
 
     if ($('tab-controls')?.classList.contains('active')) {
-      this.updateGamepadLiveLeds(res.perPadMasks);
+      this.updateGamepadLiveLeds(res.perPadMasks, pads);
     }
   }
 
@@ -2700,8 +2701,9 @@ class EmulatorApp {
     }
 
     listEl.innerHTML = '';
+    const slotCount = isHotkey ? 2 : 3;
     for (const item of actions) {
-      const pair = mapObj[item.key] || [null, null];
+      const pair = mapObj[item.key] || [];
       const row = document.createElement('div');
       row.className = 'keymap-row';
 
@@ -2711,7 +2713,7 @@ class EmulatorApp {
       const slots = document.createElement('div');
       slots.className = 'keymap-slots';
 
-      for (let slotIndex = 0; slotIndex < 2; slotIndex++) {
+      for (let slotIndex = 0; slotIndex < slotCount; slotIndex++) {
         const code = pair[slotIndex];
         const isListening =
           this.listeningKeyBind &&
@@ -2874,13 +2876,30 @@ class EmulatorApp {
         liveBar.appendChild(led);
       }
 
-      card.append(head, liveBar);
+      const rawLive = document.createElement('div');
+      rawLive.className = 'gamepad-raw-live';
+      rawLive.dataset.padIndex = String(pad.index);
+      rawLive.textContent = 'RAW: IDLE';
+
+      card.append(head, liveBar, rawLive);
       listEl.appendChild(card);
     }
   }
 
-  updateGamepadLiveLeds(perPadMasks) {
+  updateGamepadLiveLeds(perPadMasks, pads = []) {
+    const padByIdx = new Map();
+    for (const p of pads) {
+      if (p) padByIdx.set(p.index, p);
+    }
     for (const [padIndex, mask] of perPadMasks) {
+      const p = padByIdx.get(padIndex);
+      const rawText = p
+        ? `RAW: ${describeActiveGamepadInputs(p, this.gamepadConfig.deadzone ?? 0.35) || 'IDLE'}`
+        : 'RAW: IDLE';
+      const rawEl = document.querySelector(`.gamepad-raw-live[data-pad-index="${padIndex}"]`);
+      if (rawEl && rawEl.textContent !== rawText) {
+        rawEl.textContent = rawText;
+      }
       if (this.lastPadLiveMasks.get(padIndex) === mask) continue;
       this.lastPadLiveMasks.set(padIndex, mask);
       const bar = document.querySelector(`.gamepad-live-bar[data-pad-index="${padIndex}"]`);
@@ -2917,8 +2936,9 @@ class EmulatorApp {
     }
 
     listEl.innerHTML = '';
+    const slotCount = isHotkey ? 2 : 3;
     for (const item of actions) {
-      const pair = mapObj[item.key] || [null, null];
+      const pair = mapObj[item.key] || [];
       const row = document.createElement('div');
       row.className = 'keymap-row';
 
@@ -2928,7 +2948,7 @@ class EmulatorApp {
       const slots = document.createElement('div');
       slots.className = 'keymap-slots';
 
-      for (let slotIndex = 0; slotIndex < 2; slotIndex++) {
+      for (let slotIndex = 0; slotIndex < slotCount; slotIndex++) {
         const token = pair[slotIndex];
         const isListening =
           this.listeningGamepadBind &&

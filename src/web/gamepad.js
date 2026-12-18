@@ -6,15 +6,15 @@ export const GAMEPAD_STORAGE_KEY = 'nes-web-gamepad-v1';
 export const GAMEPAD_PRESETS = {
   thumb_roll: {
     id: 'thumb_roll',
-    label: 'THUMB ROLL (X/□=FIRE, A/✕=JUMP)',
-    B: ['B:2', 'B:3'],
-    A: ['B:0', 'B:1'],
+    label: 'THUMB ROLL (X/□/RT=FIRE, A/✕/LT=JUMP)',
+    B: ['B:2', 'B:3', 'B:7'],
+    A: ['B:0', 'B:1', 'B:6'],
   },
   classic: {
     id: 'classic',
-    label: 'CLASSIC NES (A/✕=FIRE, B/◯=JUMP)',
-    B: ['B:0', 'B:2'],
-    A: ['B:1', 'B:3'],
+    label: 'CLASSIC NES (A/✕/RT=FIRE, B/◯/LT=JUMP)',
+    B: ['B:0', 'B:2', 'B:7'],
+    A: ['B:1', 'B:3', 'B:6'],
   },
 };
 
@@ -36,6 +36,7 @@ const STANDARD_BTN_LABELS = {
   14: 'D-LEFT',
   15: 'D-RIGHT',
   16: 'HOME',
+  17: 'SHARE',
 };
 
 const AXIS_LABELS = {
@@ -52,21 +53,21 @@ const AXIS_LABELS = {
 function makeDefaultPlayerBindings(presetId = 'thumb_roll') {
   const preset = GAMEPAD_PRESETS[presetId] || GAMEPAD_PRESETS.thumb_roll;
   return {
-    UP: ['B:12', 'A:1:-'],
-    DOWN: ['B:13', 'A:1:+'],
-    LEFT: ['B:14', 'A:0:-'],
-    RIGHT: ['B:15', 'A:0:+'],
+    UP: ['B:12', 'A:1:-', null],
+    DOWN: ['B:13', 'A:1:+', null],
+    LEFT: ['B:14', 'A:0:-', null],
+    RIGHT: ['B:15', 'A:0:+', null],
     A: [...preset.A],
     B: [...preset.B],
-    SELECT: ['B:8', null],
-    START: ['B:9', null],
+    SELECT: ['B:8', null, null],
+    START: ['B:9', null, null],
   };
 }
 
 export function createDefaultGamepadConfig(presetId = 'thumb_roll') {
   const cleanPreset = GAMEPAD_PRESETS[presetId] ? presetId : 'thumb_roll';
   return {
-    version: 1,
+    version: 2,
     preset: cleanPreset,
     deadzone: 0.35,
     useLeftStick: true,
@@ -85,7 +86,22 @@ export function createDefaultGamepadConfig(presetId = 'thumb_roll') {
 }
 
 function isValidToken(token) {
-  return typeof token === 'string' && (/^B:\d{1,2}$/.test(token) || /^A:\d{1,2}:[+-]$/.test(token));
+  return (
+    typeof token === 'string' &&
+    (/^B:\d{1,2}$/.test(token) || /^A:\d{1,2}:[+-]$/.test(token) || /^T:\d{1,2}:[LH]$/.test(token))
+  );
+}
+
+function collectUsedTokens(playerMap) {
+  const used = new Set();
+  for (const { key } of NES_ACTIONS) {
+    const arr = playerMap?.[key];
+    if (!Array.isArray(arr)) continue;
+    for (const tok of arr) {
+      if (tok) used.add(tok);
+    }
+  }
+  return used;
 }
 
 export function normalizeGamepadConfig(raw) {
@@ -109,19 +125,39 @@ export function normalizeGamepadConfig(raw) {
     }
   }
 
-  const sanitizePair = (pair, fallback) => {
+  const sanitizeSlots = (pair, fallback, slotCount, allowUpgradeSlot3) => {
     if (!Array.isArray(pair)) return [...fallback];
-    const p0 = isValidToken(pair[0]) ? pair[0] : null;
-    const p1 = isValidToken(pair[1]) && pair[1] !== p0 ? pair[1] : null;
-    return [p0, p1];
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < slotCount; i++) {
+      let tok = isValidToken(pair[i]) ? pair[i] : null;
+      if (i === 2 && pair.length < 3 && allowUpgradeSlot3) {
+        tok = fallback[2] || null;
+      }
+      if (tok && seen.has(tok)) tok = null;
+      if (tok) seen.add(tok);
+      out.push(tok);
+    }
+    return out;
   };
 
   for (let p = 0; p < 2; p++) {
     const src = raw.players?.[p];
     if (!src || typeof src !== 'object') continue;
+    const isV1 = !raw.version || raw.version < 2;
     for (const { key } of NES_ACTIONS) {
       if (key in src) {
-        def.players[p][key] = sanitizePair(src[key], def.players[p][key]);
+        def.players[p][key] = sanitizeSlots(src[key], def.players[p][key], 3, isV1);
+      }
+    }
+    // Prevent duplicate default trigger token if user had already mapped B:6 / B:7 elsewhere in v1
+    if (isV1) {
+      const used = collectUsedTokens(src);
+      for (const key of ['A', 'B']) {
+        const defaultTrig = def.players[p][key][2];
+        if (defaultTrig && used.has(defaultTrig) && src[key]?.length < 3) {
+          def.players[p][key][2] = null;
+        }
       }
     }
   }
@@ -129,7 +165,7 @@ export function normalizeGamepadConfig(raw) {
   if (raw.hotkeys && typeof raw.hotkeys === 'object') {
     for (const { key } of HOTKEY_ACTIONS) {
       if (key in raw.hotkeys) {
-        def.hotkeys[key] = sanitizePair(raw.hotkeys[key], def.hotkeys[key]);
+        def.hotkeys[key] = sanitizeSlots(raw.hotkeys[key], def.hotkeys[key], 2, false);
       }
     }
   }
@@ -171,14 +207,15 @@ export function applyGamepadPreset(config, presetId) {
  */
 export function assignGamepadBinding(config, scope, action, slotIndex, token) {
   if (!isValidToken(token)) return config;
-  const idx = slotIndex === 1 ? 1 : 0;
 
   if (scope === 'hotkey') {
+    const idx = Math.max(0, Math.min(1, slotIndex | 0));
     for (const { key } of HOTKEY_ACTIONS) {
       const pair = config.hotkeys[key];
       if (!pair) continue;
-      if (pair[0] === token) pair[0] = null;
-      if (pair[1] === token) pair[1] = null;
+      for (let i = 0; i < pair.length; i++) {
+        if (pair[i] === token) pair[i] = null;
+      }
     }
     if (config.hotkeys[action]) {
       config.hotkeys[action][idx] = token;
@@ -187,24 +224,28 @@ export function assignGamepadBinding(config, scope, action, slotIndex, token) {
   }
 
   const p = scope === 1 ? 1 : 0;
+  const idx = Math.max(0, Math.min(2, slotIndex | 0));
   for (const { key } of NES_ACTIONS) {
     const pair = config.players[p]?.[key];
     if (!pair) continue;
-    if (pair[0] === token) pair[0] = null;
-    if (pair[1] === token) pair[1] = null;
+    for (let i = 0; i < pair.length; i++) {
+      if (pair[i] === token) pair[i] = null;
+    }
   }
   if (config.players[p]?.[action]) {
+    while (config.players[p][action].length < 3) config.players[p][action].push(null);
     config.players[p][action][idx] = token;
   }
   return config;
 }
 
 export function clearGamepadBinding(config, scope, action, slotIndex) {
-  const idx = slotIndex === 1 ? 1 : 0;
   if (scope === 'hotkey') {
+    const idx = Math.max(0, Math.min(1, slotIndex | 0));
     if (config.hotkeys[action]) config.hotkeys[action][idx] = null;
   } else {
     const p = scope === 1 ? 1 : 0;
+    const idx = Math.max(0, Math.min(2, slotIndex | 0));
     if (config.players[p]?.[action]) config.players[p][action][idx] = null;
   }
   return config;
@@ -215,6 +256,10 @@ export function formatGamepadToken(token) {
   if (token.startsWith('B:')) {
     const idx = Number(token.slice(2));
     return STANDARD_BTN_LABELS[idx] || `BTN ${idx}`;
+  }
+  if (token.startsWith('T:')) {
+    const [, idx] = token.split(':');
+    return `TRIG AX${idx}`;
   }
   if (token.startsWith('A:')) {
     const rest = token.slice(2);
@@ -249,7 +294,15 @@ export function isGamepadTokenPressed(pad, token, { deadzone = 0.35, useLeftStic
   if (token.startsWith('B:')) {
     const idx = Number(token.slice(2));
     const b = pad.buttons?.[idx];
-    return Boolean(b && (b.pressed || (typeof b.value === 'number' && b.value >= 0.45)));
+    return Boolean(b && (b.pressed || (typeof b.value === 'number' && b.value >= 0.3)));
+  }
+  if (token.startsWith('T:')) {
+    const [, idxStr, edge] = token.split(':');
+    const idx = Number(idxStr);
+    const val = pad.axes?.[idx];
+    if (typeof val !== 'number' || !Number.isFinite(val)) return false;
+    const travel = Math.min(1.1, Math.max(0.35, deadzone * 1.5));
+    return edge === 'L' ? val >= -1 + travel : val <= 1 - travel;
   }
   if (token.startsWith('A:')) {
     const [, idxStr, dir] = token.split(':');
@@ -266,10 +319,13 @@ export function readConfiguredPadMask(pad, playerBindings, options = {}) {
   if (!pad || !playerBindings) return 0;
   let mask = readHatMask(pad);
   for (const { key, button } of NES_ACTIONS) {
-    const pair = playerBindings[key];
-    if (!pair) continue;
-    if (isGamepadTokenPressed(pad, pair[0], options) || isGamepadTokenPressed(pad, pair[1], options)) {
-      mask |= (1 << button);
+    const slots = playerBindings[key];
+    if (!Array.isArray(slots)) continue;
+    for (let i = 0; i < slots.length; i++) {
+      if (isGamepadTokenPressed(pad, slots[i], options)) {
+        mask |= (1 << button);
+        break;
+      }
     }
   }
   return mask;
@@ -352,36 +408,74 @@ export function evaluateGamepads(pads, config) {
 }
 
 export function captureGamepadBaseline(pads) {
-  const axesByPad = new Map();
+  const baseline = new Map();
   for (const pad of pads) {
     if (!pad) continue;
-    axesByPad.set(pad.index, Array.from(pad.axes || [], (v) => (typeof v === 'number' ? v : 0)));
+    baseline.set(pad.index, {
+      buttons: Array.from(pad.buttons || [], (b) => (typeof b?.value === 'number' ? b.value : 0)),
+      axes: Array.from(pad.axes || [], (v) => (typeof v === 'number' ? v : 0)),
+    });
   }
-  return axesByPad;
+  return baseline;
 }
 
-export function detectNextPressedGamepadToken(pads, baseline, threshold = 0.55) {
+export function detectNextPressedGamepadToken(pads, baseline, threshold = 0.45) {
   for (const pad of pads) {
     if (!pad) continue;
+    const baseEntry = baseline?.get(pad.index);
+    const baseButtons = Array.isArray(baseEntry) ? [] : (baseEntry?.buttons || []);
+    const baseAxes = Array.isArray(baseEntry) ? baseEntry : (baseEntry?.axes || []);
+
     const btns = pad.buttons || [];
     for (let i = 0; i < btns.length; i++) {
       const b = btns[i];
-      if (b && (b.pressed || (typeof b.value === 'number' && b.value >= 0.6))) {
+      if (!b) continue;
+      const val = typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0);
+      const idleBtn = typeof baseButtons[i] === 'number' ? baseButtons[i] : 0;
+      if (b.pressed || (val >= 0.3 && val - idleBtn >= 0.2)) {
         return { padIndex: pad.index, token: `B:${i}` };
       }
     }
+
     const axes = pad.axes || [];
-    const baseAxes = baseline?.get(pad.index) || [];
     for (let a = 0; a < axes.length; a++) {
       if (pad.mapping !== 'standard' && a === 9) continue; // HID hat axis handled automatically
       const val = typeof axes[a] === 'number' ? axes[a] : 0;
       const idle = typeof baseAxes[a] === 'number' ? baseAxes[a] : 0;
-      if (Math.abs(val - idle) >= threshold && Math.abs(val) >= threshold) {
+      if (Math.abs(idle) >= 0.75) {
+        if (Math.abs(val - idle) >= threshold) {
+          return { padIndex: pad.index, token: `T:${a}:${idle < 0 ? 'L' : 'H'}` };
+        }
+      } else if (Math.abs(val - idle) >= threshold && Math.abs(val) >= threshold) {
         return { padIndex: pad.index, token: `A:${a}:${val < 0 ? '-' : '+'}` };
       }
     }
   }
   return null;
+}
+
+export function describeActiveGamepadInputs(pad, deadzone = 0.35) {
+  if (!pad) return '';
+  const active = [];
+  const btns = pad.buttons || [];
+  for (let i = 0; i < btns.length; i++) {
+    const b = btns[i];
+    if (!b) continue;
+    const val = typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0);
+    if (b.pressed || val >= 0.3) {
+      const lbl = STANDARD_BTN_LABELS[i] || `BTN ${i}`;
+      active.push(val > 0 && val < 0.99 ? `${lbl} (${Math.round(val * 100)}%)` : lbl);
+    }
+  }
+  const axes = pad.axes || [];
+  for (let a = 0; a < axes.length; a++) {
+    const val = axes[a];
+    if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+    if ((a <= 1 || (pad.mapping === 'standard' && a <= 3)) && Math.abs(val) >= deadzone) {
+      active.push(formatGamepadToken(`A:${a}:${val < 0 ? '-' : '+'}`));
+    }
+  }
+  return active.join(', ');
 }
 
 export function getConnectedGamepads() {

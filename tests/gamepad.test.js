@@ -12,6 +12,7 @@ import {
   clearGamepadBinding,
   formatGamepadToken,
   readHatMask,
+  isGamepadTokenPressed,
   evaluateGamepads,
   resolvePadPorts,
   captureGamepadBaseline,
@@ -35,13 +36,13 @@ test('gamepad config defaults, normalization, presets, and storage round-trip', 
 
   const cfg = createDefaultGamepadConfig();
   assert.equal(cfg.preset, 'thumb_roll');
-  assert.deepEqual(cfg.players[0].B, ['B:2', 'B:3']);
-  assert.deepEqual(cfg.players[0].A, ['B:0', 'B:1']);
+  assert.deepEqual(cfg.players[0].B, ['B:2', 'B:3', 'B:7']);
+  assert.deepEqual(cfg.players[0].A, ['B:0', 'B:1', 'B:6']);
 
   applyGamepadPreset(cfg, 'classic');
   assert.equal(cfg.preset, 'classic');
-  assert.deepEqual(cfg.players[0].B, ['B:0', 'B:2']);
-  assert.deepEqual(cfg.players[0].A, ['B:1', 'B:3']);
+  assert.deepEqual(cfg.players[0].B, ['B:0', 'B:2', 'B:7']);
+  assert.deepEqual(cfg.players[0].A, ['B:1', 'B:3', 'B:6']);
 
   cfg.deadzone = 0.45;
   cfg.useLeftStick = false;
@@ -57,7 +58,7 @@ test('gamepad config defaults, normalization, presets, and storage round-trip', 
 
   const clamped = normalizeGamepadConfig({ deadzone: 5, players: [{ A: ['BAD_TOKEN', 'B:4'] }] });
   assert.equal(clamped.deadzone, 0.8);
-  assert.deepEqual(clamped.players[0].A, [null, 'B:4']);
+  assert.deepEqual(clamped.players[0].A, [null, 'B:4', 'B:6']);
 });
 
 test('assignGamepadBinding deduplicates tokens within scope and formats readable labels', () => {
@@ -108,16 +109,21 @@ test('evaluateGamepads handles port assignment, deadzone, stick toggle, hat swit
   assert.equal(readHatMask(hatNeutral), 0);
 });
 
-test('detectNextPressedGamepadToken ignores rested -1.0 analog triggers via baseline calibration', () => {
+test('detectNextPressedGamepadToken and Xbox analog/HID triggers bind and actuate cleanly', () => {
   const idlePad = makePad(0, { axes: [0, 0, -1, -1] });
   const baseline = captureGamepadBaseline([idlePad]);
   assert.equal(detectNextPressedGamepadToken([idlePad], baseline), null);
 
-  // Pulling RT (axis 3) from -1.0 to +0.8 triggers A:3:+ cleanly
-  const triggerPulled = makePad(0, { axes: [0, 0, -1, 0.8] });
-  assert.deepEqual(detectNextPressedGamepadToken([triggerPulled], baseline), { padIndex: 0, token: 'A:3:+' });
+  // Light pull on RT (axis 3 resting at -1.0) from -1.0 to -0.45 captures trigger token T:3:L
+  const trigPullAxis = makePad(0, { axes: [0, 0, -1, -0.45] });
+  assert.deepEqual(detectNextPressedGamepadToken([trigPullAxis], baseline), { padIndex: 0, token: 'T:3:L' });
+  assert.equal(isGamepadTokenPressed(idlePad, 'T:3:L', { deadzone: 0.35 }), false);
+  assert.equal(isGamepadTokenPressed(trigPullAxis, 'T:3:L', { deadzone: 0.35 }), true);
 
-  // Button press takes precedence when pressed
-  const btnPad = makePad(0, { pressedButtons: [7], axes: [0, 0, -1, -1] });
-  assert.deepEqual(detectNextPressedGamepadToken([btnPad], baseline), { padIndex: 0, token: 'B:7' });
+  // Light squeeze on Standard Xbox RT button (buttons[7].value = 0.35, pressed = false) binds & triggers Fire
+  const lightTrigBtn = makePad(0, { axes: [0, 0, -1, -1] });
+  lightTrigBtn.buttons[7] = { pressed: false, value: 0.35 };
+  assert.deepEqual(detectNextPressedGamepadToken([lightTrigBtn], baseline), { padIndex: 0, token: 'B:7' });
+  const cfg = createDefaultGamepadConfig();
+  assert.equal(evaluateGamepads([lightTrigBtn], cfg).masks[0], 1 << Button.B);
 });
